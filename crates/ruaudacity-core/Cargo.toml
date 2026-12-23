@@ -11,4 +11,8 @@ description = "Core audio model, DSP, file IO and project format for ruAudacity"
 serde = { version = "1", features = ["derive"] }
 bincode = "1.3"
 hound = "3.5"
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm"] }
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm", "aac", "isomp4", "alac", "aiff"] }
+mp3lame-encoder = "0.2"
+flacenc = { version = "0.5", default-features = false }
+rusty_vorbis = "0.5"
+rusqlite = { version = "0.41", features = ["bundled"] }

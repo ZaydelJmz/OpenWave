@@ -4,16 +4,22 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use audio_engine::AudioEngine;
+use ruaudacity_core::advanced::{Macro, Preferences, RecentFiles, Theme};
+use ruaudacity_core::compat::{self, PluginInfo, UpdateStatus};
 use ruaudacity_core::dsp::{self, CompressorParams};
 use ruaudacity_core::dsp_extra;
 use ruaudacity_core::effects::{apply_effect, Effect};
+use ruaudacity_core::effects2::{self, FadeDirection};
+use ruaudacity_core::encode::{self, ExportOptions};
 use ruaudacity_core::generate::{chirp, silence, tone, white_noise, Waveform};
-use ruaudacity_core::io::{
-    audio_file_info, load_audio_file, write_wav, write_wav_channels, WavBitDepth,
-};
+use ruaudacity_core::io::{audio_file_info, load_audio_file, WavBitDepth};
+use ruaudacity_core::metadata::Metadata;
+use ruaudacity_core::midi;
 use ruaudacity_core::mix::{mixdown, stats};
-use ruaudacity_core::model::{Marker, Project, Track};
+use ruaudacity_core::model::{ClipData, Marker, NoteData, Project, RealtimeSlot, Track, TrackKind};
+use ruaudacity_core::nyquist::{self, NyquistPlugin, NyquistResult, PluginType, Sound};
 use ruaudacity_core::peaks::{column_peak, compute_peaks, PeakBucket, PEAK_BUCKET};
+use ruaudacity_core::spectral::{self, NoiseProfile, NoiseReductionParams, Spectrogram};
 use ruaudacity_core::{demo_project, edit, load_project, save_project};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,6 +41,52 @@ fn main() {
                     eprintln!("Usage: ruaudacity info <file>");
                     std::process::exit(2);
                 };
+                let ext = Path::new(path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if ext == "aup3" || ext == "aup4" {
+                    let result = if ext == "aup3" {
+                        compat::import_aup3_with_report(Path::new(path))
+                    } else {
+                        compat::import_aup4_with_report(Path::new(path))
+                    };
+                    match result {
+                        Ok((project, report)) => {
+                            println!("Project: {}", project.name);
+                            println!("Sample rate: {} Hz", project.sample_rate);
+                            println!("Tracks: {}", project.tracks.len());
+                            println!("Labels: {}", project.markers.len());
+                            println!("Duration: {:.3} s", project.duration_sec());
+                            println!("Report: {report:?}");
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    return;
+                }
+                if ext == "mid" || ext == "midi" {
+                    match midi::parse_midi_file(Path::new(path)) {
+                        Ok(tracks) => {
+                            for track in &tracks {
+                                println!(
+                                    "{}: {} notes, {:.3} s",
+                                    track.name,
+                                    track.notes.len(),
+                                    track.duration_sec()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    return;
+                }
                 match audio_file_info(Path::new(path)) {
                     Ok(info) => {
                         println!("File: {}", info.path);
@@ -58,18 +110,124 @@ fn main() {
             }
             "convert" => {
                 let (Some(input), Some(output)) = (args.get(1), args.get(2)) else {
-                    eprintln!("Usage: ruaudacity convert <in> <out.wav>");
+                    eprintln!("Usage: ruaudacity convert <in> <out.wav|mp3|flac|ogg|aiff>");
                     std::process::exit(2);
                 };
-                match load_audio_file(Path::new(input)).and_then(|track| {
-                    write_wav_channels(
+                match load_any_audio(Path::new(input)).and_then(|track| {
+                    encode::export_audio(
                         Path::new(output),
                         &track.channels,
                         track.sample_rate,
-                        WavBitDepth::Int16,
+                        &Metadata::default(),
+                        &ExportOptions::default(),
                     )
                 }) {
                     Ok(()) => println!("Wrote {output}"),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            "script" => {
+                let Some(path) = args.get(1) else {
+                    eprintln!("Usage: ruaudacity script <file>");
+                    std::process::exit(2);
+                };
+                let text = match std::fs::read_to_string(path) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("Cannot read script: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let mut project = demo_project();
+                match ruaudacity_core::advanced::run_script(&mut project, &text) {
+                    Ok(lines) => {
+                        for line in lines {
+                            println!("{line}");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            "plugins" => {
+                let plugins = compat::scan_plugins();
+                if plugins.is_empty() {
+                    println!("No CLAP, VST3, or LV2 plugins found in standard folders.");
+                }
+                for plugin in &plugins {
+                    println!(
+                        "{} [{}] {}",
+                        plugin.name,
+                        plugin.format.label(),
+                        plugin.path.display()
+                    );
+                }
+                return;
+            }
+            "update-check" => {
+                match compat::check_for_updates() {
+                    Ok(UpdateStatus::UpToDate { current, latest }) => {
+                        println!("ruAudacity {current} is up to date (latest {latest}).")
+                    }
+                    Ok(UpdateStatus::UpdateAvailable {
+                        current,
+                        latest,
+                        release_url,
+                    }) => println!(
+                        "Update available: {current} -> {latest} {}",
+                        release_url.as_deref().unwrap_or("")
+                    ),
+                    Err(e) => {
+                        eprintln!("Update check failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            "nyquist" => {
+                let (Some(input), Some(output)) = (args.get(1), args.get(2)) else {
+                    eprintln!("Usage: ruaudacity nyquist <plugin.ny> <out.wav>");
+                    std::process::exit(2);
+                };
+                let source = match std::fs::read_to_string(input) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("Cannot read plugin: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let plugin = match nyquist::parse_plugin(&source) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                };
+                println!("Plugin: {} ({})", plugin.name, plugin.plugin_type.as_str());
+                match nyquist::run_plugin(&plugin, &[], None, None, 44_100) {
+                    Ok(NyquistResult::Sound(sound)) => {
+                        match encode::export_audio(
+                            Path::new(output),
+                            &sound.channels,
+                            sound.sample_rate,
+                            &Metadata::default(),
+                            &ExportOptions::default(),
+                        ) {
+                            Ok(()) => println!("Wrote {output}"),
+                            Err(e) => {
+                                eprintln!("{e}");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    Ok(other) => println!("Result: {other:?}"),
                     Err(e) => {
                         eprintln!("{e}");
                         std::process::exit(1);
@@ -84,12 +242,13 @@ fn main() {
                 };
                 let project = demo_project();
                 let mix = mixdown(&project, (0, 0));
-                match write_wav(
+                let channels = deinterleave(&mix);
+                match encode::export_audio(
                     Path::new(output),
-                    &mix,
-                    2,
+                    &channels,
                     project.sample_rate,
-                    WavBitDepth::Int16,
+                    &Metadata::default(),
+                    &ExportOptions::default(),
                 ) {
                     Ok(()) => println!("Wrote demo mixdown to {output}"),
                     Err(e) => {
@@ -144,8 +303,12 @@ fn print_help() {
     println!("  ruaudacity --demo           Open the editor with the demo project");
     println!("  ruaudacity <file>           Open an audio or project file");
     println!("  ruaudacity info <file>      Print audio file information");
-    println!("  ruaudacity convert <in> <out.wav>");
-    println!("  ruaudacity demo <out.wav>   Render the demo project to WAV");
+    println!("  ruaudacity convert <in> <out.wav|mp3|flac|ogg|aiff>");
+    println!("  ruaudacity demo <out.wav>   Render the demo project (any export format)");
+    println!("  ruaudacity script <file>    Run macro/script commands headless");
+    println!("  ruaudacity nyquist <plugin.ny> <out.wav>");
+    println!("  ruaudacity plugins          Scan CLAP/VST3/LV2 plugin folders");
+    println!("  ruaudacity update-check     Check GitHub releases for updates");
     println!("  ruaudacity --version");
 }
 
@@ -162,6 +325,42 @@ fn light_visuals() -> egui::Visuals {
     visuals
 }
 
+fn deinterleave(interleaved: &[f32]) -> Vec<Vec<f32>> {
+    let mut left = Vec::with_capacity(interleaved.len() / 2);
+    let mut right = Vec::with_capacity(interleaved.len() / 2);
+    for pair in interleaved.as_chunks::<2>().0 {
+        left.push(pair[0]);
+        right.push(pair[1]);
+    }
+    vec![left, right]
+}
+
+fn load_any_audio(path: &Path) -> Result<Track, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "aiff" || ext == "aif" {
+        if let Ok((channels, sample_rate)) = encode::import_aiff(path) {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Audio")
+                .to_string();
+            return Ok(Track::new(0, name, channels, sample_rate));
+        }
+    }
+    load_audio_file(path)
+}
+
+fn config_dir() -> PathBuf {
+    Preferences::config_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".config/ruaudacity"))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileMode {
     OpenAudio,
@@ -169,6 +368,11 @@ enum FileMode {
     SaveProject,
     ExportMix,
     ExportTrack,
+    ExportMultiple,
+    SampleData,
+    SaveMidi,
+    MacroLoad,
+    MacroSave,
 }
 
 struct FileDialog {
@@ -182,6 +386,8 @@ struct EffectDialog {
     a: f32,
     b: f32,
     c: f32,
+    gains: [f32; 10],
+    points: Vec<(f32, f32)>,
 }
 
 struct GenerateDialog {
@@ -202,6 +408,7 @@ enum Dialog {
     About,
     Shortcuts,
     Info(String, String),
+    Panel(&'static str),
 }
 
 type PeakCache = HashMap<u64, (u64, Vec<Vec<PeakBucket>>)>;
@@ -228,6 +435,29 @@ struct RuAudacityApp {
     track_versions: HashMap<u64, u64>,
     meter_l: f32,
     meter_r: f32,
+    prefs: Preferences,
+    recent: RecentFiles,
+    undo_labels: Vec<String>,
+    redo_labels: Vec<String>,
+    noise_profile: Option<NoiseProfile>,
+    freq_selection: Option<(f32, f32)>,
+    contrast_foreground: Option<(usize, usize)>,
+    show_envelopes: bool,
+    pan_envelope_mode: bool,
+    spectrogram_cache: HashMap<u64, (u64, Spectrogram)>,
+    macro_text: String,
+    script_text: String,
+    nyquist_code: String,
+    nyquist_plugins: Vec<(NyquistPlugin, PathBuf)>,
+    plugins: Vec<PluginInfo>,
+    mp3_bitrate: u32,
+    flac_level: u8,
+    ogg_quality: f32,
+    autosave_last: std::time::Instant,
+    theme_applied: Option<Theme>,
+    pref_category: usize,
+    tempo_bpm: f64,
+    shortcut_edit: String,
 }
 
 impl Default for RuAudacityApp {
@@ -254,8 +484,61 @@ impl Default for RuAudacityApp {
             track_versions: HashMap::new(),
             meter_l: 0.0,
             meter_r: 0.0,
+            prefs: {
+                let mut prefs = Preferences::load();
+                if !Preferences::config_path().exists() {
+                    prefs.interface.theme = Theme::Light;
+                }
+                prefs
+            },
+            recent: RecentFiles::load_from_path(&config_dir().join("recent.txt"), 10)
+                .unwrap_or_else(|_| RecentFiles::new(10)),
+            undo_labels: Vec::new(),
+            redo_labels: Vec::new(),
+            noise_profile: None,
+            freq_selection: None,
+            contrast_foreground: None,
+            show_envelopes: false,
+            pan_envelope_mode: false,
+            spectrogram_cache: HashMap::new(),
+            macro_text: "# Macro: My Macro\nNormalize:PeakLevel=-1\n".to_string(),
+            script_text: "select all\neffect Normalize\n".to_string(),
+            nyquist_code: ";; Nyquist Prompt\n(osc 440 1.0)".to_string(),
+            nyquist_plugins: scan_nyquist_plugins(),
+            plugins: Vec::new(),
+            mp3_bitrate: 192,
+            flac_level: 5,
+            ogg_quality: 3.0,
+            autosave_last: std::time::Instant::now(),
+            theme_applied: None,
+            pref_category: 0,
+            tempo_bpm: 120.0,
+            shortcut_edit: String::new(),
         }
     }
+}
+
+fn scan_nyquist_plugins() -> Vec<(NyquistPlugin, PathBuf)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![config_dir().join("plugins"), PathBuf::from("plugins")];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/ruaudacity/plugins"));
+    }
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("ny") {
+                    if let Ok(source) = std::fs::read_to_string(&path) {
+                        if let Ok(plugin) = nyquist::parse_plugin(&source) {
+                            out.push((plugin, path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn fmt_time(sec: f64) -> String {
@@ -282,6 +565,19 @@ impl RuAudacityApp {
         self.redo_stack.clear();
         self.peak_cache.clear();
         self.zoom_fit(1100.0);
+        if std::env::var("RUAUDACITY_SPECTROGRAM").is_ok_and(|v| v == "1") {
+            if let Some(track) = self.project.tracks.first_mut() {
+                track.spectrogram = true;
+                track.realtime.push(RealtimeSlot {
+                    name: "Reverb".to_string(),
+                    params: vec![0.6, 0.3],
+                    bypass: false,
+                });
+            }
+            self.selection = Some((44100, 44100 * 3));
+            self.freq_selection = Some((300.0, 3000.0));
+            self.show_envelopes = true;
+        }
         self.status = "Demo project loaded. Press Play.".to_string();
     }
 
@@ -291,7 +587,34 @@ impl RuAudacityApp {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext == "ruaudacity" {
+        if ext == "aup3" || ext == "aup4" {
+            let result = if ext == "aup3" {
+                compat::import_aup3_with_report(path)
+            } else {
+                compat::import_aup4_with_report(path)
+            };
+            match result {
+                Ok((project, report)) => {
+                    self.snapshot();
+                    self.project = project;
+                    self.project_path = None;
+                    self.dirty = true;
+                    self.selected_track = self.project.tracks.first().map(|t| t.id);
+                    self.selection = None;
+                    self.playhead_frame = 0.0;
+                    self.peak_cache.clear();
+                    self.add_recent(path);
+                    self.status = format!(
+                        "Imported {} project: {} tracks. {report:?}",
+                        ext.to_uppercase(),
+                        self.project.tracks.len()
+                    );
+                }
+                Err(e) => self.status = format!("{e}"),
+            }
+        } else if ext == "mid" || ext == "midi" {
+            self.import_midi(path);
+        } else if ext == "ruaudacity" {
             match load_project(path) {
                 Ok(project) => {
                     self.project = project;
@@ -303,6 +626,7 @@ impl RuAudacityApp {
                     self.undo_stack.clear();
                     self.redo_stack.clear();
                     self.peak_cache.clear();
+                    self.add_recent(path);
                     self.status = format!("Opened project {}", path.display());
                 }
                 Err(e) => self.status = e,
@@ -313,7 +637,7 @@ impl RuAudacityApp {
     }
 
     fn import_audio(&mut self, path: &Path) {
-        match load_audio_file(path) {
+        match load_any_audio(path) {
             Ok(mut track) => {
                 self.snapshot();
                 if self.project.tracks.is_empty() {
@@ -328,7 +652,16 @@ impl RuAudacityApp {
                     track.sample_rate = self.project.sample_rate;
                 }
                 let name = track.name.clone();
+                if track.clips.is_empty() && track.frames() > 0 {
+                    track.clips.push(ClipData {
+                        id: 1,
+                        name: name.clone(),
+                        start_frames: 0,
+                        length_frames: track.frames(),
+                    });
+                }
                 let id = self.project.add_track(track);
+                self.add_recent(path);
                 self.selected_track = Some(id);
                 self.dirty = true;
                 self.status = format!("Imported {name}");
@@ -338,15 +671,155 @@ impl RuAudacityApp {
     }
 
     fn snapshot(&mut self) {
+        self.snapshot_named("Edit");
+    }
+
+    fn snapshot_named(&mut self, label: &str) {
         self.undo_stack.push(self.project.clone());
-        if self.undo_stack.len() > 40 {
+        self.undo_labels.push(label.to_string());
+        if self.undo_stack.len() > 60 {
             self.undo_stack.remove(0);
+            self.undo_labels.remove(0);
         }
         self.redo_stack.clear();
+        self.redo_labels.clear();
+    }
+
+    fn add_recent(&mut self, path: &Path) {
+        self.recent.add(path.to_path_buf());
+        let _ = self.recent.save_to_path(&config_dir().join("recent.txt"));
+    }
+
+    fn export_options(&self) -> ExportOptions {
+        ExportOptions {
+            mp3_bitrate_kbps: self.mp3_bitrate,
+            flac_compression_level: self.flac_level,
+            ogg_quality: self.ogg_quality,
+            wav_bit_depth: self.export_depth,
+        }
+    }
+
+    fn project_metadata(&self) -> Metadata {
+        let m = &self.project.metadata;
+        let opt = |v: &str| {
+            if v.trim().is_empty() {
+                None
+            } else {
+                Some(v.trim().to_string())
+            }
+        };
+        Metadata {
+            title: opt(&m.title),
+            artist: opt(&m.artist),
+            album: opt(&m.album),
+            track_number: m.track_number.trim().parse().ok(),
+            year: m.year.trim().parse().ok(),
+            genre: opt(&m.genre),
+            comments: opt(&m.comments),
+        }
+    }
+
+    fn rendered_project(&self) -> Project {
+        let mut project = self.project.clone();
+        for track in &mut project.tracks {
+            for slot in track.realtime.clone() {
+                if slot.bypass {
+                    continue;
+                }
+                if let Some(effect) = effect_from_slot(&slot) {
+                    let frames = track.frames();
+                    apply_effect(track, (0, frames), effect);
+                }
+            }
+        }
+        project
+    }
+
+    fn import_midi(&mut self, path: &Path) {
+        match midi::parse_midi_file(path) {
+            Ok(note_tracks) => {
+                self.snapshot_named("Import MIDI");
+                let sr = self.project.sample_rate;
+                let mut first = None;
+                for note_track in note_tracks {
+                    let channels = midi::render_notes(&note_track, sr);
+                    let mut track = Track::new(0, note_track.name.clone(), channels, sr);
+                    track.kind = TrackKind::Note;
+                    track.notes = note_track
+                        .notes
+                        .iter()
+                        .map(|n| NoteData {
+                            start_sec: n.start_sec,
+                            dur_sec: n.dur_sec,
+                            pitch: n.pitch,
+                            velocity: n.velocity,
+                            channel: n.channel,
+                        })
+                        .collect();
+                    let id = self.project.add_track(track);
+                    if first.is_none() {
+                        first = Some(id);
+                    }
+                }
+                self.selected_track = first;
+                self.dirty = true;
+                self.add_recent(path);
+                self.status = format!("Imported MIDI {}", path.display());
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn snap_frame(&self, frame: usize) -> usize {
+        if !self.prefs.snap_enabled {
+            return frame;
+        }
+        let threshold = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as usize;
+        let mut candidates: Vec<usize> = Vec::new();
+        for marker in &self.project.markers {
+            candidates.push((marker.time_sec * self.project.sample_rate as f64) as usize);
+        }
+        for track in &self.project.tracks {
+            candidates.push(track.offset_frames);
+            candidates.push(track.end_frame());
+            for clip in &track.clips {
+                candidates.push(track.offset_frames + clip.start_frames);
+                candidates.push(track.offset_frames + clip.start_frames + clip.length_frames);
+            }
+        }
+        if let Some(best) = candidates
+            .into_iter()
+            .filter(|c| c.abs_diff(frame) <= threshold)
+            .min_by_key(|c| c.abs_diff(frame))
+        {
+            return best;
+        }
+        // Zero crossing on the selected track.
+        if let Some(track) = self.selected_track.and_then(|id| self.project.track(id)) {
+            if let Some(ch) = track.channels.first() {
+                let local = frame.saturating_sub(track.offset_frames);
+                let lo = local.saturating_sub(threshold).min(ch.len());
+                let hi = (local + threshold).min(ch.len().saturating_sub(1));
+                let mut best: Option<usize> = None;
+                for i in lo..hi {
+                    if (ch[i] == 0.0 || ch[i].signum() != ch[i + 1].signum())
+                        && best.is_none_or(|b| i.abs_diff(local) < b.abs_diff(local))
+                    {
+                        best = Some(i);
+                    }
+                }
+                if let Some(i) = best {
+                    return track.offset_frames + i;
+                }
+            }
+        }
+        frame
     }
 
     fn undo(&mut self) {
         if let Some(previous) = self.undo_stack.pop() {
+            let label = self.undo_labels.pop().unwrap_or_else(|| "Edit".to_string());
+            self.redo_labels.push(label);
             self.redo_stack.push(self.project.clone());
             self.project = previous;
             self.peak_cache.clear();
@@ -357,6 +830,8 @@ impl RuAudacityApp {
 
     fn redo(&mut self) {
         if let Some(next) = self.redo_stack.pop() {
+            let label = self.redo_labels.pop().unwrap_or_else(|| "Edit".to_string());
+            self.undo_labels.push(label);
             self.undo_stack.push(self.project.clone());
             self.project = next;
             self.peak_cache.clear();
@@ -402,7 +877,8 @@ impl RuAudacityApp {
             self.status = "Nothing to play. Import audio or load the demo project.".to_string();
             return;
         }
-        let buffer = mixdown(&self.project, (0, 0));
+        let rendered = self.rendered_project();
+        let buffer = mixdown(&rendered, (0, 0));
         let start = match self.selection_range() {
             Some((start, _)) => start,
             None => self.playhead_frame as usize,
@@ -466,6 +942,177 @@ impl RuAudacityApp {
 }
 
 impl RuAudacityApp {
+    fn split_clip_at_playhead(&mut self) {
+        let Some(id) = self.selected_track else {
+            return;
+        };
+        let Some(track) = self.project.track(id).cloned() else {
+            return;
+        };
+        let at = (self.playhead_frame as usize).saturating_sub(track.offset_frames);
+        if at == 0 || at >= track.frames() {
+            self.status = "Move the playhead inside the track to split the clip".to_string();
+            return;
+        }
+        self.snapshot_named("Split Clip");
+        if let Some(track) = self.project.track_mut(id) {
+            if track.clips.is_empty() {
+                track.clips.push(ClipData {
+                    id: 1,
+                    name: track.name.clone(),
+                    start_frames: 0,
+                    length_frames: track.frames(),
+                });
+            }
+            let mut new_clips = Vec::new();
+            let mut next_id = track.clips.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+            for clip in track.clips.drain(..) {
+                let end = clip.start_frames + clip.length_frames;
+                if at > clip.start_frames && at < end {
+                    new_clips.push(ClipData {
+                        length_frames: at - clip.start_frames,
+                        ..clip.clone()
+                    });
+                    new_clips.push(ClipData {
+                        id: next_id,
+                        name: format!("{} (2)", clip.name),
+                        start_frames: at,
+                        length_frames: end - at,
+                    });
+                    next_id += 1;
+                } else {
+                    new_clips.push(clip);
+                }
+            }
+            track.clips = new_clips;
+        }
+        self.dirty = true;
+        self.status = "Split clip at playhead".to_string();
+    }
+
+    fn trim_clip_to_playhead(&mut self, trim_start: bool) {
+        let Some(id) = self.selected_track else {
+            return;
+        };
+        let Some(track) = self.project.track(id).cloned() else {
+            return;
+        };
+        let at = (self.playhead_frame as usize).saturating_sub(track.offset_frames);
+        self.snapshot_named("Trim Clip");
+        if let Some(track) = self.project.track_mut(id) {
+            if trim_start {
+                let cut = at.min(track.frames());
+                for ch in &mut track.channels {
+                    ch.drain(..cut);
+                }
+                track.offset_frames += cut;
+                for clip in &mut track.clips {
+                    clip.start_frames = clip.start_frames.saturating_sub(cut);
+                    clip.length_frames = clip.length_frames.saturating_sub(cut);
+                }
+            } else {
+                let keep = at.min(track.frames());
+                for ch in &mut track.channels {
+                    ch.truncate(keep);
+                }
+                for clip in &mut track.clips {
+                    if clip.start_frames < keep {
+                        clip.length_frames = clip.length_frames.min(keep - clip.start_frames);
+                    } else {
+                        clip.length_frames = 0;
+                    }
+                }
+            }
+            track.clips.retain(|c| c.length_frames > 0);
+        }
+        self.bump(id);
+        self.status = "Trimmed clip".to_string();
+    }
+
+    fn recover_autosave(&mut self) {
+        let path = config_dir().join("autosave.ruaudacity");
+        match load_project(&path) {
+            Ok(project) => {
+                self.snapshot_named("Recover Autosave");
+                self.project = project;
+                self.selected_track = self.project.tracks.first().map(|t| t.id);
+                self.peak_cache.clear();
+                self.dirty = true;
+                self.status = "Recovered autosave project".to_string();
+            }
+            Err(e) => self.status = format!("No autosave to recover: {e}"),
+        }
+    }
+
+    fn run_nyquist_plugin(&mut self, name: &str) {
+        let Some((plugin, _)) = self
+            .nyquist_plugins
+            .iter()
+            .find(|(p, _)| p.name == name)
+            .cloned()
+        else {
+            self.status = format!("Nyquist plug-in {name} not found");
+            return;
+        };
+        let sr = self.project.sample_rate;
+        let input = if plugin.plugin_type == PluginType::Process {
+            self.selected_track
+                .and_then(|id| self.project.track(id))
+                .map(|track| {
+                    let range = self.local_range(track);
+                    Sound {
+                        channels: track
+                            .channels
+                            .iter()
+                            .map(|ch| ch[range.0..range.1].to_vec())
+                            .collect(),
+                        sample_rate: sr,
+                    }
+                })
+        } else {
+            None
+        };
+        let selection = self
+            .selection_range()
+            .map(|(a, b)| (a as f64 / sr as f64, b as f64 / sr as f64));
+        match nyquist::run_plugin(&plugin, &[], input, selection, sr) {
+            Ok(NyquistResult::Sound(sound)) => {
+                self.snapshot_named(&format!("Nyquist {}", plugin.name));
+                if plugin.plugin_type == PluginType::Process {
+                    if let Some(id) = self.selected_track {
+                        let range = self
+                            .project
+                            .track(id)
+                            .map(|t| self.local_range(t))
+                            .unwrap_or((0, 0));
+                        if let Some(track) = self.project.track_mut(id) {
+                            for (i, ch) in track.channels.iter_mut().enumerate() {
+                                if let Some(src) =
+                                    sound.channels.get(i).or_else(|| sound.channels.first())
+                                {
+                                    let n = src.len().min(range.1 - range.0);
+                                    ch[range.0..range.0 + n].copy_from_slice(&src[..n]);
+                                }
+                            }
+                        }
+                        self.bump(id);
+                    }
+                } else {
+                    let track = Track::new(0, plugin.name.clone(), sound.channels, sr);
+                    let id = self.project.add_track(track);
+                    self.selected_track = Some(id);
+                    self.dirty = true;
+                }
+                self.status = format!("Ran Nyquist plug-in {}", plugin.name);
+            }
+            Ok(NyquistResult::Text(text)) => {
+                self.dialog = Some(Dialog::Info(plugin.name.clone(), text));
+            }
+            Ok(other) => self.status = format!("Nyquist {} result: {other:?}", plugin.name),
+            Err(e) => self.status = format!("Nyquist {} failed: {e}", plugin.name),
+        }
+    }
+
     fn do_cut(&mut self) {
         let Some(id) = self.selected_track else {
             return;
@@ -612,6 +1259,9 @@ impl RuAudacityApp {
     }
 
     fn apply_effect_dialog(&mut self, dialog: &EffectDialog) {
+        if self.apply_new_effect(dialog) {
+            return;
+        }
         let effect = match dialog.kind {
             "Amplify" => Effect::Amplify { db: dialog.a },
             "Normalize" => Effect::Normalize {
@@ -734,6 +1384,221 @@ impl RuAudacityApp {
         self.status = format!("Applied {}", effect.name());
     }
 
+    fn apply_new_effect(&mut self, dialog: &EffectDialog) -> bool {
+        let kind = dialog.kind;
+        if !matches!(
+            kind,
+            "Noise Reduction"
+                | "Graphic EQ"
+                | "Filter Curve EQ"
+                | "Repair"
+                | "Studio Fade Out"
+                | "Adjustable Fade"
+                | "Crossfade Clips"
+                | "Crossfade Tracks"
+                | "Delay"
+                | "Legacy Compressor"
+                | "Multiband Compressor"
+                | "Lookahead Limiter"
+                | "Spectral Delete"
+                | "Spectral Filter"
+                | "Loudness Normalization"
+        ) {
+            return false;
+        }
+        let ids = self.target_track_ids();
+        if ids.is_empty() {
+            self.status = "No track to process".to_string();
+            return true;
+        }
+        if kind == "Noise Reduction" && self.noise_profile.is_none() {
+            self.status = "Get Noise Profile first: select noise only, open Noise Reduction, click Get Noise Profile".to_string();
+            return true;
+        }
+        if kind == "Crossfade Tracks" && self.project.tracks.len() < 2 {
+            self.status = "Crossfade Tracks needs two tracks".to_string();
+            return true;
+        }
+        self.snapshot_named(kind);
+        let sr = self.project.sample_rate;
+        if kind == "Crossfade Tracks" {
+            let range = self
+                .selection_range()
+                .unwrap_or((0, self.project.total_frames()));
+            let mut tracks: Vec<Vec<Vec<f32>>> = self
+                .project
+                .tracks
+                .iter()
+                .take(2)
+                .map(|t| t.channels.clone())
+                .collect();
+            if tracks.len() == 2 {
+                let (first, rest) = tracks.split_at_mut(1);
+                effects2::crossfade_tracks(&mut first[0], &mut rest[0], range.0, range.1);
+                for (track, channels) in self.project.tracks.iter_mut().take(2).zip(tracks) {
+                    track.channels = channels;
+                }
+            }
+            self.peak_cache.clear();
+            self.dirty = true;
+            self.status = "Applied Crossfade Tracks".to_string();
+            return true;
+        }
+        for id in ids {
+            let range = {
+                let Some(track) = self.project.track(id) else {
+                    continue;
+                };
+                self.local_range(track)
+            };
+            if let Some(track) = self.project.track_mut(id) {
+                let mut segment: Vec<Vec<f32>> = track
+                    .channels
+                    .iter()
+                    .map(|ch| ch[range.0..range.1].to_vec())
+                    .collect();
+                match kind {
+                    "Noise Reduction" => {
+                        if let Some(profile) = &self.noise_profile {
+                            spectral::noise_reduction(
+                                &mut segment,
+                                sr,
+                                profile,
+                                NoiseReductionParams {
+                                    reduction_db: dialog.a,
+                                    sensitivity_db: dialog.b,
+                                    freq_smoothing_bands: dialog.c.max(0.0) as usize,
+                                    fft_size: 2048,
+                                },
+                            );
+                        }
+                    }
+                    "Graphic EQ" => effects2::graphic_eq(&mut segment, sr, &dialog.gains),
+                    "Filter Curve EQ" => {
+                        if dialog.points.is_empty() {
+                            // Fall back to the 3-band EQ handled by the old path.
+                            let effect = Effect::Eq3Band {
+                                low_db: dialog.a,
+                                mid_db: dialog.b,
+                                high_db: dialog.c,
+                            };
+                            apply_effect(track, range, effect);
+                            self.bump(id);
+                            continue;
+                        }
+                        effects2::filter_curve_eq(&mut segment, sr, &dialog.points);
+                    }
+                    "Repair" => {
+                        let n = segment.first().map(|c| c.len()).unwrap_or(0);
+                        effects2::repair(&mut segment, n / 4, (3 * n / 4).max(n / 4));
+                    }
+                    "Studio Fade Out" => {
+                        let n = segment.first().map(|c| c.len()).unwrap_or(0);
+                        effects2::studio_fade_out(&mut segment, 0, n);
+                    }
+                    "Adjustable Fade" => {
+                        let n = segment.first().map(|c| c.len()).unwrap_or(0);
+                        let direction = if dialog.b >= 0.5 {
+                            FadeDirection::Out
+                        } else {
+                            FadeDirection::In
+                        };
+                        effects2::adjustable_fade(&mut segment, 0, n, direction, dialog.a.max(0.1));
+                    }
+                    "Crossfade Clips" => {
+                        let n = segment.first().map(|c| c.len()).unwrap_or(0);
+                        let fade = ((dialog.a.max(0.01) * sr as f32) as usize).min(n / 2);
+                        if n > fade && fade > 0 {
+                            let a: Vec<Vec<f32>> =
+                                segment.iter().map(|ch| ch[..n - fade].to_vec()).collect();
+                            let b: Vec<Vec<f32>> =
+                                segment.iter().map(|ch| ch[fade..].to_vec()).collect();
+                            segment = effects2::crossfade_clips(&a, &b, fade);
+                        }
+                    }
+                    "Delay" => effects2::delay_effect(
+                        &mut segment,
+                        sr,
+                        effects2::DelayParams {
+                            delay_time_sec: dialog.a,
+                            feedback: dialog.b,
+                            mix: dialog.c,
+                            pitch_change_semitones: 0.0,
+                            max_repeats: 64,
+                        },
+                    ),
+                    "Legacy Compressor" => effects2::legacy_compressor(
+                        &mut segment,
+                        sr,
+                        effects2::LegacyCompressorParams {
+                            threshold_db: dialog.a,
+                            noise_floor_db: -40.0,
+                            ratio: dialog.b,
+                            attack_ms: 10.0,
+                            release_ms: 100.0,
+                            makeup_db: dialog.c,
+                        },
+                    ),
+                    "Multiband Compressor" => effects2::multiband_compressor(
+                        &mut segment,
+                        sr,
+                        200.0,
+                        4000.0,
+                        [CompressorParams {
+                            threshold_db: dialog.a,
+                            ratio: dialog.b,
+                            ..Default::default()
+                        }; 3],
+                    ),
+                    "Lookahead Limiter" => {
+                        effects2::lookahead_limiter(&mut segment, sr, dialog.a, 5.0, 100.0)
+                    }
+                    "Spectral Delete" | "Spectral Filter" => {
+                        let (low, high) = self
+                            .freq_selection
+                            .unwrap_or((dialog.a.min(dialog.b), dialog.a.max(dialog.b)));
+                        let n = segment.first().map(|c| c.len()).unwrap_or(0);
+                        if kind == "Spectral Delete" {
+                            spectral::spectral_delete(&mut segment, sr, 0, n, low, high, 2048);
+                        } else {
+                            spectral::spectral_filter(
+                                &mut segment,
+                                sr,
+                                0,
+                                n,
+                                low,
+                                high,
+                                dialog.c,
+                                2048,
+                            );
+                        }
+                    }
+                    "Loudness Normalization" => {
+                        spectral::loudness_normalize_lufs(&mut segment, sr, dialog.a, -1.0);
+                    }
+                    _ => {}
+                }
+                // Write segment back, resizing the track if length changed.
+                let new_len = segment.first().map(|c| c.len()).unwrap_or(0);
+                for (i, ch) in track.channels.iter_mut().enumerate() {
+                    let src = segment
+                        .get(i)
+                        .or_else(|| segment.first())
+                        .cloned()
+                        .unwrap_or_default();
+                    let tail: Vec<f32> = ch[range.1.min(ch.len())..].to_vec();
+                    ch.truncate(range.0);
+                    ch.extend_from_slice(&src);
+                    ch.extend_from_slice(&tail);
+                }
+                let _ = new_len;
+            }
+            self.bump(id);
+        }
+        self.status = format!("Applied {kind}");
+        true
+    }
+
     fn apply_generate(&mut self, dialog: &GenerateDialog) {
         let sr = self.project.sample_rate;
         let samples = match dialog.kind {
@@ -761,6 +1626,7 @@ impl RuAudacityApp {
                 dialog.duration as f64,
                 dialog.amplitude,
             ),
+            "Pluck" => effects2::pluck(sr, dialog.freq, dialog.duration, dialog.amplitude),
             "DTMF Tones" => dsp_extra::dtmf(&dialog.text, sr, 0.2, 0.1, dialog.amplitude),
             "Rhythm Track" => dsp_extra::rhythm_track(
                 sr,
@@ -877,6 +1743,7 @@ impl RuAudacityApp {
                     self.project.name = stem.to_string();
                 }
                 self.dirty = false;
+                self.add_recent(path);
                 self.status = format!("Saved project {}", path.display());
             }
             Err(e) => self.status = e,
@@ -885,9 +1752,20 @@ impl RuAudacityApp {
 
     fn export_mix_to(&mut self, path: &Path) {
         let range = self.selection_range().unwrap_or((0, 0));
-        let mix = mixdown(&self.project, range);
-        match write_wav(path, &mix, 2, self.project.sample_rate, self.export_depth) {
-            Ok(()) => self.status = format!("Exported mixdown to {}", path.display()),
+        let rendered = self.rendered_project();
+        let mix = mixdown(&rendered, range);
+        let channels = deinterleave(&mix);
+        match encode::export_audio(
+            path,
+            &channels,
+            self.project.sample_rate,
+            &self.project_metadata(),
+            &self.export_options(),
+        ) {
+            Ok(()) => {
+                self.add_recent(path);
+                self.status = format!("Exported mixdown to {}", path.display());
+            }
             Err(e) => self.status = e,
         }
     }
@@ -906,8 +1784,154 @@ impl RuAudacityApp {
             .iter()
             .map(|ch| ch[range.0..range.1].to_vec())
             .collect();
-        match write_wav_channels(path, &channels, track.sample_rate, self.export_depth) {
-            Ok(()) => self.status = format!("Exported track {} to {}", track.name, path.display()),
+        match encode::export_audio(
+            path,
+            &channels,
+            track.sample_rate,
+            &self.project_metadata(),
+            &self.export_options(),
+        ) {
+            Ok(()) => {
+                self.add_recent(path);
+                self.status = format!("Exported track {} to {}", track.name, path.display());
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn export_multiple_to(&mut self, prefix_path: &Path) {
+        let rendered = self.rendered_project();
+        let dir = prefix_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let prefix = prefix_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("track-")
+            .to_string();
+        let mut count = 0;
+        let mut errors = Vec::new();
+        for track in &rendered.tracks {
+            if track.kind == TrackKind::Time {
+                continue;
+            }
+            let safe: String = track
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let path = dir.join(format!("{prefix}{safe}.wav"));
+            match encode::export_audio(
+                &path,
+                &track.channels,
+                track.sample_rate,
+                &self.project_metadata(),
+                &self.export_options(),
+            ) {
+                Ok(()) => count += 1,
+                Err(e) => errors.push(e),
+            }
+        }
+        // Also split by labels when present.
+        if self.project.markers.len() >= 2 {
+            let mix = mixdown(&rendered, (0, 0));
+            let channels = deinterleave(&mix);
+            let sr = self.project.sample_rate as f64;
+            for pair in self.project.markers.windows(2) {
+                let start = (pair[0].time_sec * sr) as usize;
+                let end = ((pair[1].time_sec * sr) as usize).min(channels[0].len());
+                if end > start {
+                    let slice: Vec<Vec<f32>> =
+                        channels.iter().map(|ch| ch[start..end].to_vec()).collect();
+                    let safe: String = pair[0]
+                        .label
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                        .collect();
+                    let path = dir.join(format!("{prefix}label-{safe}.wav"));
+                    if encode::export_audio(
+                        &path,
+                        &slice,
+                        self.project.sample_rate,
+                        &self.project_metadata(),
+                        &self.export_options(),
+                    )
+                    .is_ok()
+                    {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        self.status = if errors.is_empty() {
+            format!(
+                "Export Multiple wrote {count} files with prefix {}",
+                prefix_path.display()
+            )
+        } else {
+            format!(
+                "Export Multiple wrote {count} files, errors: {}",
+                errors.join("; ")
+            )
+        };
+    }
+
+    fn export_sample_data_to(&mut self, path: &Path) {
+        let Some(id) = self
+            .selected_track
+            .or_else(|| self.project.tracks.first().map(|t| t.id))
+        else {
+            self.status = "No track for Sample Data Export".to_string();
+            return;
+        };
+        let Some(track) = self.project.track(id).cloned() else {
+            return;
+        };
+        let range = self.local_range(&track);
+        match compat::export_sample_data(&track.channels, track.sample_rate, range, path) {
+            Ok(()) => self.status = format!("Wrote sample data to {}", path.display()),
+            Err(e) => self.status = format!("{e}"),
+        }
+    }
+
+    fn export_midi_to(&mut self, path: &Path) {
+        let note_tracks: Vec<midi::NoteTrack> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Note)
+            .map(|t| {
+                let mut nt = midi::NoteTrack::new(t.name.clone());
+                nt.notes = t
+                    .notes
+                    .iter()
+                    .map(|n| midi::Note {
+                        start_sec: n.start_sec,
+                        dur_sec: n.dur_sec,
+                        pitch: n.pitch,
+                        velocity: n.velocity,
+                        channel: n.channel,
+                    })
+                    .collect();
+                nt
+            })
+            .collect();
+        if note_tracks.is_empty() {
+            self.status = "No note tracks to export as MIDI. Import a .mid file first.".to_string();
+            return;
+        }
+        match midi::write_midi_file(path, &note_tracks) {
+            Ok(()) => {
+                self.add_recent(path);
+                self.status = format!("Exported MIDI to {}", path.display());
+            }
             Err(e) => self.status = e,
         }
     }
@@ -918,6 +1942,10 @@ impl RuAudacityApp {
             FileMode::SaveProject => format!("{}.ruaudacity", self.project.name),
             FileMode::ExportMix => format!("{}.wav", self.project.name),
             FileMode::ExportTrack => "track.wav".to_string(),
+            FileMode::ExportMultiple => format!("{}-", self.project.name),
+            FileMode::SampleData => "sample-data.txt".to_string(),
+            FileMode::SaveMidi => format!("{}.mid", self.project.name),
+            FileMode::MacroSave => "macro.txt".to_string(),
             _ => String::new(),
         };
         self.dialog = Some(Dialog::File(FileDialog {
@@ -957,11 +1985,98 @@ impl RuAudacityApp {
             "Truncate Silence" => (-40.0, 0.5, 0.0),
             "Vocoder" => (110.0, 0.0, 0.0),
             "Wahwah" => (1.0, 0.8, 0.0),
+            "Noise Reduction" => (12.0, 6.0, 3.0),
+            "Adjustable Fade" => (1.0, 1.0, 0.0),
+            "Crossfade Clips" => (1.0, 0.0, 0.0),
+            "Delay" => (0.5, 0.5, 1.0),
+            "Legacy Compressor" => (-18.0, 4.0, 0.0),
+            "Multiband Compressor" => (-18.0, 4.0, 0.0),
+            "Lookahead Limiter" => (-1.0, 0.0, 0.0),
+            "Spectral Delete" => (1000.0, 4000.0, 0.0),
+            "Spectral Filter" => (1000.0, 4000.0, -12.0),
             _ => (0.0, 0.0, 0.0),
         };
-        Dialog::Effect(EffectDialog { kind, a, b, c })
+        Dialog::Effect(EffectDialog {
+            kind,
+            a,
+            b,
+            c,
+            gains: [0.0; 10],
+            points: vec![
+                (20.0, 0.0),
+                (100.0, 0.0),
+                (1000.0, 0.0),
+                (8000.0, 0.0),
+                (16000.0, 0.0),
+            ],
+        })
     }
 }
+
+fn effect_from_slot(slot: &RealtimeSlot) -> Option<Effect> {
+    let p = |i: usize, default: f32| slot.params.get(i).copied().unwrap_or(default);
+    Some(match slot.name.as_str() {
+        "Amplify" => Effect::Amplify { db: p(0, 0.0) },
+        "Normalize" => Effect::Normalize {
+            target_db: p(0, -1.0),
+        },
+        "Compressor" => Effect::Compressor(CompressorParams {
+            threshold_db: p(0, -18.0),
+            ratio: p(1, 4.0),
+            makeup_db: p(2, 0.0),
+            ..Default::default()
+        }),
+        "Limiter" => Effect::Limiter {
+            ceiling_db: p(0, -1.0),
+        },
+        "Noise Gate" => Effect::NoiseGate {
+            threshold_db: p(0, -40.0),
+        },
+        "Echo" => Effect::Echo {
+            delay_ms: p(0, 250.0),
+            feedback: p(1, 0.4),
+            mix: p(2, 0.3),
+        },
+        "Reverb" => Effect::Reverb {
+            room_size: p(0, 0.6),
+            mix: p(1, 0.3),
+        },
+        "Bass and Treble" => Effect::BassAndTreble {
+            bass_db: p(0, 0.0),
+            treble_db: p(1, 0.0),
+        },
+        "High-Pass Filter" => Effect::HighPass { freq: p(0, 100.0) },
+        "Low-Pass Filter" => Effect::LowPass { freq: p(0, 8000.0) },
+        "Distortion" => Effect::Distortion {
+            drive_db: p(0, 12.0),
+            mix: p(1, 0.7),
+        },
+        "Tremolo" => Effect::Tremolo {
+            rate_hz: p(0, 5.0),
+            depth: p(1, 0.5),
+        },
+        "Invert" => Effect::Invert,
+        "Remove DC Offset" => Effect::RemoveDcOffset,
+        _ => return None,
+    })
+}
+
+const REALTIME_EFFECTS: &[(&str, &[f32])] = &[
+    ("Amplify", &[0.0]),
+    ("Normalize", &[-1.0]),
+    ("Compressor", &[-18.0, 4.0, 0.0]),
+    ("Limiter", &[-1.0]),
+    ("Noise Gate", &[-40.0]),
+    ("Echo", &[250.0, 0.4, 0.3]),
+    ("Reverb", &[0.6, 0.3]),
+    ("Bass and Treble", &[0.0, 0.0]),
+    ("High-Pass Filter", &[100.0]),
+    ("Low-Pass Filter", &[8000.0]),
+    ("Distortion", &[12.0, 0.7]),
+    ("Tremolo", &[5.0, 0.5]),
+    ("Invert", &[]),
+    ("Remove DC Offset", &[]),
+];
 
 /// Top magnitude peaks from a 4096 point FFT of the first window.
 fn spectrum_peaks(samples: &[f32], sample_rate: u32, count: usize) -> Vec<(f64, f32)> {
@@ -1035,6 +2150,39 @@ fn spectrum_peaks(samples: &[f32], sample_rate: u32, count: usize) -> Vec<(f64, 
 
 impl eframe::App for RuAudacityApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.theme_applied != Some(self.prefs.interface.theme) {
+            let visuals = match self.prefs.interface.theme {
+                Theme::Light => light_visuals(),
+                Theme::Dark => egui::Visuals::dark(),
+                Theme::HighContrast => {
+                    let mut v = egui::Visuals::dark();
+                    v.panel_fill = egui::Color32::BLACK;
+                    v.window_fill = egui::Color32::BLACK;
+                    v.override_text_color = Some(egui::Color32::WHITE);
+                    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(40, 40, 40);
+                    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(255, 255, 0);
+                    v.selection.bg_fill = egui::Color32::from_rgb(0, 120, 255);
+                    v
+                }
+            };
+            ctx.set_visuals(visuals);
+            self.theme_applied = Some(self.prefs.interface.theme);
+            if config_dir().join("autosave.ruaudacity").exists() && self.project.tracks.is_empty() {
+                self.status =
+                    "Autosave found. Use Tools > Recover Autosave to restore it.".to_string();
+            }
+        }
+        if self.prefs.autosave_minutes > 0
+            && self.dirty
+            && self.autosave_last.elapsed().as_secs() >= self.prefs.autosave_minutes as u64 * 60
+        {
+            let dir = config_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if save_project(&self.project, &dir.join("autosave.ruaudacity")).is_ok() {
+                self.status = "Autosaved".to_string();
+            }
+            self.autosave_last = std::time::Instant::now();
+        }
         self.handle_shortcuts(ctx);
         if self.engine.is_playing() {
             self.playhead_frame = self.engine.position_frames();
@@ -1075,6 +2223,53 @@ impl eframe::App for RuAudacityApp {
 
 impl RuAudacityApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Custom bindings from Preferences > Shortcuts, e.g. Play=F5.
+        let custom: Vec<(String, String)> = self
+            .prefs
+            .shortcuts
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (action, binding) in custom {
+            let parts: Vec<&str> = binding.split('+').map(|p| p.trim()).collect();
+            let Some(key_name) = parts.last() else {
+                continue;
+            };
+            let key = match key_name.to_ascii_uppercase().as_str() {
+                "F1" => egui::Key::F1,
+                "F2" => egui::Key::F2,
+                "F3" => egui::Key::F3,
+                "F4" => egui::Key::F4,
+                "F5" => egui::Key::F5,
+                "F6" => egui::Key::F6,
+                "F7" => egui::Key::F7,
+                "F8" => egui::Key::F8,
+                "F9" => egui::Key::F9,
+                "SPACE" => egui::Key::Space,
+                "R" => egui::Key::R,
+                "P" => egui::Key::P,
+                _ => continue,
+            };
+            let need_ctrl = parts.iter().any(|p| p.eq_ignore_ascii_case("ctrl"));
+            let pressed = ctx.input(|i| i.key_pressed(key) && (!need_ctrl || i.modifiers.ctrl));
+            if pressed {
+                match action.as_str() {
+                    "Play" => self.play(),
+                    "Record" => self.toggle_record(),
+                    "Undo" => self.undo(),
+                    "Redo" => self.redo(),
+                    "Cut" => self.do_cut(),
+                    "Copy" => self.do_copy(),
+                    "Paste" => self.do_paste(),
+                    "Delete" => self.do_delete(),
+                    "SelectAll" => self.selection = Some((0, self.project.total_frames())),
+                    "Save" => self.open_file_dialog(FileMode::SaveProject),
+                    "Open" => self.open_file_dialog(FileMode::OpenAudio),
+                    "Export" => self.open_file_dialog(FileMode::ExportMix),
+                    _ => {}
+                }
+            }
+        }
         let text_focused = ctx.memory(|m| m.focused().is_some());
         let (
             space,
@@ -1207,6 +2402,22 @@ impl RuAudacityApp {
                         self.load_demo();
                         ui.close_menu();
                     }
+                    ui.menu_button("Recent Files", |ui| {
+                        let recent: Vec<PathBuf> = self.recent.list().to_vec();
+                        if recent.is_empty() {
+                            ui.label("No recent files");
+                        }
+                        for path in recent {
+                            if ui.button(path.display().to_string()).clicked() {
+                                self.open_path(&path);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.button("Import MIDI...").clicked() {
+                        self.open_file_dialog(FileMode::OpenAudio);
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui.button("Save Project").clicked() {
                         match self.project_path.clone() {
@@ -1226,6 +2437,18 @@ impl RuAudacityApp {
                     }
                     if ui.button("Export Selected Track...").clicked() {
                         self.open_file_dialog(FileMode::ExportTrack);
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Multiple...").clicked() {
+                        self.open_file_dialog(FileMode::ExportMultiple);
+                        ui.close_menu();
+                    }
+                    if ui.button("Export MIDI...").clicked() {
+                        self.open_file_dialog(FileMode::SaveMidi);
+                        ui.close_menu();
+                    }
+                    if ui.button("Metadata Editor...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Metadata"));
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1272,6 +2495,15 @@ impl RuAudacityApp {
                         self.do_split();
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("History...").clicked() {
+                        self.dialog = Some(Dialog::Panel("History"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Preferences...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Preferences"));
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("Select", |ui| {
                     if ui.button("All").clicked() {
@@ -1307,6 +2539,22 @@ impl RuAudacityApp {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.show_markers, "Show Markers");
+                    ui.checkbox(&mut self.show_envelopes, "Show Envelopes (click waveform to add points)");
+                    ui.checkbox(&mut self.pan_envelope_mode, "Pan Envelope Mode");
+                    ui.checkbox(&mut self.prefs.snap_enabled, "Snap Guides");
+                    if ui.button("Spectrogram View (selected track)").clicked() {
+                        if let Some(id) = self.selected_track {
+                            if let Some(track) = self.project.track_mut(id) {
+                                track.spectrogram = !track.spectrogram;
+                            }
+                            self.dirty = true;
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Realtime Effects...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Realtime"));
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("Transport", |ui| {
                     if ui.button("Play (Space)").clicked() {
@@ -1406,6 +2654,40 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui.button("Add Time Track").clicked() {
+                        self.snapshot_named("Add Time Track");
+                        let mut track = Track::new(0, "Time Track", vec![Vec::new()], self.project.sample_rate);
+                        track.kind = TrackKind::Time;
+                        let id = self.project.add_track(track);
+                        self.selected_track = Some(id);
+                        self.dialog = Some(Dialog::Panel("Tempo"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Tempo Map...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Tempo"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Split Clip at Playhead").clicked() {
+                        self.split_clip_at_playhead();
+                        ui.close_menu();
+                    }
+                    if ui.button("Trim Clip Start to Playhead").clicked() {
+                        self.trim_clip_to_playhead(true);
+                        ui.close_menu();
+                    }
+                    if ui.button("Trim Clip End to Playhead").clicked() {
+                        self.trim_clip_to_playhead(false);
+                        ui.close_menu();
+                    }
+                    if ui.button("Rename Clip...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Clips"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Label Editor...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Labels"));
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button("Stereo to Mono").clicked() {
                         if let Some(id) = self.selected_track {
                             self.snapshot();
@@ -1432,6 +2714,7 @@ impl RuAudacityApp {
                         "Chirp",
                         "DTMF Tones",
                         "Noise",
+                        "Pluck",
                         "Rhythm Track",
                         "Silence",
                         "Tone",
@@ -1450,9 +2733,22 @@ impl RuAudacityApp {
                             ui.close_menu();
                         }
                     }
+                    let nyquist_names: Vec<String> = self.nyquist_plugins.iter()
+                        .filter(|(plugin, _)| plugin.plugin_type == PluginType::Generate)
+                        .map(|(plugin, _)| plugin.name.clone()).collect();
+                    if !nyquist_names.is_empty() {
+                        ui.separator();
+                        for name in nyquist_names {
+                            if ui.button(format!("Nyquist: {name}")).clicked() {
+                                self.run_nyquist_plugin(&name);
+                                ui.close_menu();
+                            }
+                        }
+                    }
                 });
                 ui.menu_button("Effect", |ui| {
                     for kind in [
+                        "Adjustable Fade",
                         "Amplify",
                         "Auto Duck",
                         "Bass and Treble",
@@ -1462,26 +2758,38 @@ impl RuAudacityApp {
                         "Click Removal",
                         "Clip Fix",
                         "Compressor",
+                        "Crossfade Clips",
+                        "Crossfade Tracks",
+                        "Delay",
                         "Distortion",
                         "Echo",
                         "Fade In",
                         "Fade Out",
                         "Filter Curve EQ",
+                        "Graphic EQ",
                         "High-Pass Filter",
                         "Invert",
+                        "Legacy Compressor",
                         "Limiter",
+                        "Lookahead Limiter",
                         "Loudness Normalization",
                         "Low-Pass Filter",
+                        "Multiband Compressor",
                         "Noise Gate",
+                        "Noise Reduction",
                         "Normalize",
                         "Notch Filter",
                         "Paulstretch",
                         "Phaser",
                         "Remove DC Offset",
+                        "Repair",
                         "Repeat",
                         "Reverb",
                         "Reverse",
                         "Sliding Stretch",
+                        "Spectral Delete",
+                        "Spectral Filter",
+                        "Studio Fade Out",
                         "Tremolo",
                         "Truncate Silence",
                         "Vocoder",
@@ -1497,6 +2805,8 @@ impl RuAudacityApp {
                                     a: 0.0,
                                     b: 0.0,
                                     c: 0.0,
+                                    gains: [0.0; 10],
+                                    points: Vec::new(),
                                 };
                                 self.apply_effect_dialog(&dialog);
                             } else {
@@ -1505,21 +2815,53 @@ impl RuAudacityApp {
                             ui.close_menu();
                         }
                     }
+                    let nyquist_names: Vec<String> = self.nyquist_plugins.iter()
+                        .filter(|(plugin, _)| plugin.plugin_type == PluginType::Process)
+                        .map(|(plugin, _)| plugin.name.clone()).collect();
+                    if !nyquist_names.is_empty() {
+                        ui.separator();
+                        for name in nyquist_names {
+                            if ui.button(format!("Nyquist: {name}")).clicked() {
+                                self.run_nyquist_plugin(&name);
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Plugin Manager (CLAP/VST3/LV2)...").clicked() {
+                        self.plugins = compat::scan_plugins();
+                        self.dialog = Some(Dialog::Panel("Plugins"));
+                        ui.close_menu();
+                    }
                 });
                 ui.menu_button("Analyze", |ui| {
                     for kind in [
+                        "Beat Finder",
                         "Contrast",
                         "Find Clipping",
                         "Plot Spectrum",
                         "Regular Interval Labels",
+                        "Sample Data Export",
                         "Silence Finder",
                         "Sound Finder",
                     ] {
                         if ui.button(kind).clicked() {
-                            let text = self.analyze_action(kind);
-                            self.dialog = Some(Dialog::Info(kind.to_string(), text));
+                            if kind == "Plot Spectrum" {
+                                self.dialog = Some(Dialog::Panel("PlotSpectrum"));
+                            } else if kind == "Sample Data Export" {
+                                self.open_file_dialog(FileMode::SampleData);
+                            } else {
+                                let text = self.analyze_action(kind);
+                                self.dialog = Some(Dialog::Info(kind.to_string(), text));
+                            }
                             ui.close_menu();
                         }
+                    }
+                    ui.separator();
+                    if ui.button("Set Contrast Foreground").clicked() {
+                        self.contrast_foreground = self.selection_range();
+                        self.status = "Contrast foreground selection stored. Select background, then Analyze > Contrast.".to_string();
+                        ui.close_menu();
                     }
                 });
                 ui.menu_button("Tools", |ui| {
@@ -1541,6 +2883,18 @@ impl RuAudacityApp {
                         self.dirty = true;
                         ui.close_menu();
                     }
+                    if ui.button("Macros...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Macros"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Nyquist Prompt...").clicked() {
+                        self.dialog = Some(Dialog::Panel("Nyquist"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Recover Autosave").clicked() {
+                        self.recover_autosave();
+                        ui.close_menu();
+                    }
                     if ui.button("Reset Zoom and Selection").clicked() {
                         self.zoom_fit(1000.0);
                         self.selection = None;
@@ -1550,6 +2904,14 @@ impl RuAudacityApp {
                 ui.menu_button("Help", |ui| {
                     if ui.button("Keyboard Shortcuts").clicked() {
                         self.dialog = Some(Dialog::Shortcuts);
+                        ui.close_menu();
+                    }
+                    if ui.button("Check for Updates").clicked() {
+                        self.status = match compat::check_for_updates() {
+                            Ok(UpdateStatus::UpToDate { current, latest }) => format!("ruAudacity {current} is up to date (latest {latest})."),
+                            Ok(UpdateStatus::UpdateAvailable { current, latest, release_url }) => format!("Update available: {current} -> {latest}. {}", release_url.as_deref().unwrap_or("")),
+                            Err(e) => format!("Update check failed (offline?): {e}"),
+                        };
                         ui.close_menu();
                     }
                     if ui.button("About ruAudacity").clicked() {
@@ -2095,10 +3457,38 @@ impl RuAudacityApp {
                     }
                     t += step_sec;
                 }
+                // Beat lines from the tempo map (time track).
+                {
+                    let mut tempo = ruaudacity_core::advanced::TempoMap::default();
+                    for point in &self.project.tempo_points {
+                        tempo.add_point(point.time_sec, point.bpm);
+                    }
+                    let end_sec = self.scroll_sec as f64 + visible_sec as f64;
+                    for beat in tempo.ruler_beat_positions(end_sec, 4) {
+                        if beat.time_sec < self.scroll_sec as f64 {
+                            continue;
+                        }
+                        let x = rect.left()
+                            + ((beat.time_sec - self.scroll_sec as f64) * self.px_per_sec as f64)
+                                as f32;
+                        if x >= rect.left() && x <= rect.right() {
+                            painter.line_segment(
+                                [
+                                    egui::pos2(
+                                        x,
+                                        rect.bottom() - if beat.is_downbeat { 12.0 } else { 6.0 },
+                                    ),
+                                    egui::pos2(x, rect.bottom()),
+                                ],
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 90, 40)),
+                            );
+                        }
+                    }
+                }
                 if response.clicked() || response.dragged() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let frame = scroll_frame + (pos.x - rect.left()) as f64 / px_per_frame;
-                        self.playhead_frame = frame.max(0.0);
+                        self.playhead_frame = self.snap_frame(frame.max(0.0) as usize) as f64;
                     }
                 }
             });
@@ -2251,7 +3641,7 @@ impl RuAudacityApp {
             return;
         };
         let channels = track.channel_count().max(1);
-        let row_height = if channels > 1 { 132.0 } else { 104.0 };
+        let row_height = if channels > 1 { 150.0 } else { 124.0 };
         let selected = self.selected_track == Some(track_id);
         ui.horizontal(|ui| {
             // Track control panel.
@@ -2356,6 +3746,18 @@ impl RuAudacityApp {
                 }
                 self.dirty = true;
             }
+            header_ui.horizontal(|ui| {
+                if ui.small_button(if track.spectrogram { "Waveform" } else { "Spectrogram" }).clicked() {
+                    if let Some(t) = self.project.track_mut(track_id) {
+                        t.spectrogram = !t.spectrogram;
+                    }
+                    self.dirty = true;
+                }
+                if ui.small_button(format!("FX ({})", track.realtime.len())).clicked() {
+                    self.selected_track = Some(track_id);
+                    self.dialog = Some(Dialog::Panel("Realtime"));
+                }
+            });
 
             // Waveform.
             let (rect, response) = ui.allocate_exact_size(
@@ -2391,7 +3793,132 @@ impl RuAudacityApp {
                 }
             }
 
-            let peaks = self.channel_peaks(&track);
+            if track.kind == TrackKind::Note {
+                // Piano roll: pitch 24..96 mapped bottom to top.
+                for note in &track.notes {
+                    let x1 = x_at_frame(track.offset_frames as f64 + note.start_sec * track.sample_rate as f64);
+                    let x2 = x_at_frame(track.offset_frames as f64 + (note.start_sec + note.dur_sec) * track.sample_rate as f64);
+                    let frac = ((note.pitch as f32 - 24.0) / 72.0).clamp(0.0, 1.0);
+                    let y = rect.bottom() - frac * rect.height();
+                    if x2 > rect.left() && x1 < rect.right() {
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(egui::pos2(x1.max(rect.left()), y - 3.0), egui::pos2(x2.min(rect.right()), y + 3.0)),
+                            1.0,
+                            egui::Color32::from_rgb(60, 140, 90),
+                        );
+                    }
+                }
+                painter.text(egui::pos2(rect.left() + 6.0, rect.top() + 6.0), egui::Align2::LEFT_TOP,
+                    format!("Note track: {} notes", track.notes.len()), egui::FontId::proportional(11.0),
+                    egui::Color32::from_rgb(60, 90, 60));
+            } else if track.kind == TrackKind::Time {
+                painter.text(egui::pos2(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER,
+                    format!("Time track: {} tempo points. Edit in Tracks > Tempo Map.", self.project.tempo_points.len()),
+                    egui::FontId::proportional(12.0), egui::Color32::from_rgb(140, 80, 30));
+                for point in &self.project.tempo_points {
+                    let x = x_at_frame(point.time_sec * self.project.sample_rate as f64);
+                    if x >= rect.left() && x <= rect.right() {
+                        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(190, 100, 40)));
+                        painter.text(egui::pos2(x + 3.0, rect.top() + 4.0), egui::Align2::LEFT_TOP,
+                            format!("{:.0} BPM", point.bpm), egui::FontId::proportional(10.0),
+                            egui::Color32::from_rgb(140, 80, 30));
+                    }
+                }
+            } else if track.spectrogram {
+                let version = *self.track_versions.get(&track_id).unwrap_or(&0);
+                let needs = self.spectrogram_cache.get(&track_id).map(|(v, _)| *v != version).unwrap_or(true);
+                if needs {
+                    let mono: Vec<f32> = if track.channels.is_empty() { Vec::new() } else {
+                        (0..track.frames()).map(|i| track.channels.iter().map(|ch| ch[i]).sum::<f32>() / track.channels.len() as f32).collect()
+                    };
+                    let spec = spectral::spectrogram(&mono, track.sample_rate, 2048, 512);
+                    self.spectrogram_cache.insert(track_id, (version, spec));
+                }
+                if let Some((_, spec)) = self.spectrogram_cache.get(&track_id) {
+                    let nyquist_hz = track.sample_rate as f32 / 2.0;
+                    let rows = 48usize;
+                    let mut x = rect.left();
+                    while x < rect.right() {
+                        let frame = ((frame_at_x(x) - track.offset_frames as f64) / spec.hop as f64).floor();
+                        if frame >= 0.0 && (frame as usize) < spec.frames() {
+                            let mags = &spec.magnitudes_db[frame as usize];
+                            for row in 0..rows {
+                                let frac = row as f32 / rows as f32;
+                                let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
+                                let bin = ((freq / nyquist_hz) * (spec.bins() - 1) as f32) as usize;
+                                let db = mags.get(bin).copied().unwrap_or(-120.0);
+                                let t = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
+                                let color = egui::Color32::from_rgb(
+                                    (t * 255.0) as u8,
+                                    (t * t * 220.0) as u8,
+                                    ((1.0 - t) * 180.0) as u8,
+                                );
+                                let cell_h = rect.height() / rows as f32;
+                                let y = rect.bottom() - (row as f32 + 1.0) * cell_h;
+                                painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(2.0, cell_h + 1.0)), 0.0, color);
+                            }
+                        }
+                        x += 2.0;
+                    }
+                    if let Some((low, high)) = self.freq_selection {
+                        let y_of = |freq: f32| rect.bottom() - ((freq.ln() - 20.0f32.ln()) / (nyquist_hz.ln() - 20.0f32.ln())).clamp(0.0, 1.0) * rect.height();
+                        painter.rect_stroke(
+                            egui::Rect::from_min_max(egui::pos2(rect.left(), y_of(high)), egui::pos2(rect.right(), y_of(low))),
+                            0.0, egui::Stroke::new(1.5_f32, egui::Color32::YELLOW));
+                    }
+                }
+            }
+            // Clip boundaries and names.
+            for clip in &track.clips {
+                let x = x_at_frame((track.offset_frames + clip.start_frames) as f64);
+                if x >= rect.left() && x <= rect.right() {
+                    painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 160)));
+                    painter.text(egui::pos2(x + 3.0, rect.top() + 3.0), egui::Align2::LEFT_TOP,
+                        &clip.name, egui::FontId::proportional(9.5), egui::Color32::from_rgb(80, 80, 120));
+                }
+            }
+            if let Some((sel_start, sel_end)) = self.selection_range() {
+                let x1 = x_at_frame(sel_start as f64).clamp(rect.left(), rect.right());
+                let x2 = x_at_frame(sel_end as f64).clamp(rect.left(), rect.right());
+                if x2 > x1 {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x1, rect.top()), egui::pos2(x2, rect.bottom())),
+                        0.0,
+                        egui::Color32::from_rgba_unmultiplied(140, 175, 230, 55),
+                    );
+                }
+            }
+            // Automation envelopes.
+            if self.show_envelopes {
+                let points = if self.pan_envelope_mode { &track.pan_envelope } else { &track.gain_envelope };
+                let y_of = |value: f32| {
+                    if self.pan_envelope_mode {
+                        rect.center().y - value.clamp(-1.0, 1.0) * rect.height() / 2.0
+                    } else {
+                        rect.bottom() - value.clamp(0.0, 2.0) / 2.0 * rect.height()
+                    }
+                };
+                let mut line: Vec<egui::Pos2> = Vec::new();
+                if points.is_empty() {
+                    let y = y_of(if self.pan_envelope_mode { 0.0 } else { 1.0 });
+                    line.push(egui::pos2(rect.left(), y));
+                    line.push(egui::pos2(rect.right(), y));
+                }
+                for (frame, value) in points {
+                    let x = x_at_frame((track.offset_frames + frame) as f64);
+                    line.push(egui::pos2(x, y_of(*value)));
+                    painter.circle_filled(egui::pos2(x, y_of(*value)), 4.0, egui::Color32::from_rgb(200, 60, 40));
+                }
+                painter.add(egui::Shape::line(line, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(200, 60, 40))));
+            }
+
+            let peaks = if track.spectrogram || track.kind != TrackKind::Wave {
+                Vec::new()
+            } else {
+                self.channel_peaks(&track)
+            };
             let lane_height = rect.height() / channels as f32;
             for (ch, channel_peaks) in peaks.iter().enumerate() {
                 let lane_top = rect.top() + lane_height * ch as f32;
@@ -2482,31 +4009,515 @@ impl RuAudacityApp {
                 );
             }
 
+            let alt_down = ui.input(|i| i.modifiers.alt);
             if response.clicked() {
                 self.selected_track = Some(track_id);
                 if let Some(pos) = response.interact_pointer_pos() {
-                    self.playhead_frame = frame_at_x(pos.x).max(0.0);
-                    self.selection = None;
+                    if self.show_envelopes {
+                        let frame = (frame_at_x(pos.x) - track.offset_frames as f64).max(0.0) as usize;
+                        let value = if self.pan_envelope_mode {
+                            ((rect.center().y - pos.y) / (rect.height() / 2.0)).clamp(-1.0, 1.0)
+                        } else {
+                            ((rect.bottom() - pos.y) / rect.height() * 2.0).clamp(0.0, 2.0)
+                        };
+                        self.snapshot_named("Envelope Point");
+                        if let Some(t) = self.project.track_mut(track_id) {
+                            let points = if self.pan_envelope_mode { &mut t.pan_envelope } else { &mut t.gain_envelope };
+                            if let Some(existing) = points.iter_mut().find(|(f, _)| f.abs_diff(frame) < track.sample_rate as usize / 20) {
+                                *existing = (frame, value);
+                            } else {
+                                points.push((frame, value));
+                                points.sort_by_key(|(f, _)| *f);
+                            }
+                        }
+                        self.dirty = true;
+                        self.status = "Envelope point added. Right-click waveform clears envelope points near the click.".to_string();
+                    } else {
+                        self.playhead_frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize) as f64;
+                        self.selection = None;
+                    }
+                }
+            }
+            if response.secondary_clicked() && self.show_envelopes {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let frame = (frame_at_x(pos.x) - track.offset_frames as f64).max(0.0) as usize;
+                    self.snapshot_named("Delete Envelope Point");
+                    if let Some(t) = self.project.track_mut(track_id) {
+                        let points = if self.pan_envelope_mode { &mut t.pan_envelope } else { &mut t.gain_envelope };
+                        points.retain(|(f, _)| f.abs_diff(frame) >= track.sample_rate as usize / 10);
+                    }
+                    self.dirty = true;
                 }
             }
             if response.drag_started() {
                 self.selected_track = Some(track_id);
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let frame = frame_at_x(pos.x).max(0.0) as usize;
+                    let frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
                     self.selection = Some((frame, frame));
                     self.playhead_frame = frame as f64;
+                    if track.spectrogram {
+                        let nyquist_hz = track.sample_rate as f32 / 2.0;
+                        let frac = ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0);
+                        let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
+                        self.freq_selection = Some((freq, freq));
+                    }
                 }
             }
             if response.dragged() {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let frame = frame_at_x(pos.x).max(0.0) as usize;
-                    if let Some((start, _)) = self.selection {
-                        self.selection = Some((start.min(frame), start.max(frame)));
+                    if alt_down {
+                        // Move the whole track content (clip move).
+                        let delta = response.drag_delta().x as f64 / px_per_frame;
+                        if let Some(t) = self.project.track_mut(track_id) {
+                            let new_offset = (t.offset_frames as f64 + delta).max(0.0);
+                            t.offset_frames = new_offset as usize;
+                        }
+                        self.dirty = true;
+                        self.status = "Moved clip (Alt+drag)".to_string();
+                    } else {
+                        let frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
+                        if let Some((start, _)) = self.selection {
+                            self.selection = Some((start.min(frame), start.max(frame)));
+                        }
+                        if track.spectrogram {
+                            let nyquist_hz = track.sample_rate as f32 / 2.0;
+                            let frac = ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0);
+                            let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
+                            if let Some((start_freq, _)) = self.freq_selection {
+                                self.freq_selection = Some((start_freq.min(freq), start_freq.max(freq)));
+                                self.status = format!("Frequency selection {:.0} to {:.0} Hz. Use Effect > Spectral Delete/Filter.", start_freq.min(freq), start_freq.max(freq));
+                            }
+                        }
                     }
                 }
             }
         });
         ui.add_space(4.0);
+    }
+}
+
+impl RuAudacityApp {
+    fn show_panel(&mut self, ctx: &egui::Context, panel: &'static str) -> bool {
+        let mut open = true;
+        egui::Window::new(panel)
+            .open(&mut open)
+            .default_width(560.0)
+            .show(ctx, |ui| match panel {
+                "Metadata" => {
+                    let m = &mut self.project.metadata;
+                    for (label, value) in [
+                        ("Title", &mut m.title),
+                        ("Artist", &mut m.artist),
+                        ("Album", &mut m.album),
+                        ("Track Number", &mut m.track_number),
+                        ("Year", &mut m.year),
+                        ("Genre", &mut m.genre),
+                        ("Comments", &mut m.comments),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.text_edit_singleline(value);
+                        });
+                    }
+                    ui.label("Written as ID3 tags in MP3 and Vorbis comments in FLAC/OGG exports.");
+                    if ui.button("Done").clicked() {
+                        self.dirty = true;
+                        self.status = "Metadata updated".to_string();
+                    }
+                }
+                "History" => {
+                    ui.label("Click a step to jump to it.");
+                    let undo_labels = self.undo_labels.clone();
+                    let redo_labels = self.redo_labels.clone();
+                    for (i, label) in undo_labels.iter().enumerate() {
+                        if ui.button(format!("{}. {label}", i + 1)).clicked() {
+                            let steps = undo_labels.len() - i;
+                            for _ in 0..steps {
+                                self.undo();
+                            }
+                        }
+                    }
+                    ui.strong("Current state");
+                    for (i, label) in redo_labels.iter().rev().enumerate() {
+                        if ui.button(format!("Redo: {label}")).clicked() {
+                            for _ in 0..=i {
+                                self.redo();
+                            }
+                        }
+                    }
+                    if undo_labels.is_empty() && redo_labels.is_empty() {
+                        ui.label("No edits yet.");
+                    }
+                }
+                "Labels" => {
+                    let mut delete: Option<usize> = None;
+                    for (i, marker) in self.project.markers.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut marker.time_sec).speed(0.1).suffix(" s"));
+                            ui.text_edit_singleline(&mut marker.label);
+                            if ui.button("Delete").clicked() {
+                                delete = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = delete {
+                        self.snapshot_named("Delete Label");
+                        self.project.markers.remove(i);
+                        self.dirty = true;
+                    }
+                    if ui.button("Add Label at Playhead").clicked() {
+                        self.snapshot_named("Add Label");
+                        self.project.markers.push(Marker {
+                            time_sec: self.playhead_frame / self.project.sample_rate as f64,
+                            label: format!("Label {}", self.project.markers.len() + 1),
+                        });
+                        self.dirty = true;
+                    }
+                    self.project.markers.sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap_or(std::cmp::Ordering::Equal));
+                }
+                "Clips" => {
+                    if let Some(id) = self.selected_track {
+                        if let Some(track) = self.project.track_mut(id) {
+                            if track.clips.is_empty() {
+                                ui.label("No clips yet. Use Tracks > Split Clip at Playhead.");
+                            }
+                            for clip in &mut track.clips {
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut clip.name);
+                                    ui.label(format!("start {:.2} s, length {:.2} s",
+                                        clip.start_frames as f64 / track.sample_rate as f64,
+                                        clip.length_frames as f64 / track.sample_rate as f64));
+                                });
+                            }
+                        }
+                    } else {
+                        ui.label("Select a track first.");
+                    }
+                    ui.label("Alt+drag a clip in the timeline to move it. Trim from the Tracks menu.");
+                }
+                "Tempo" => {
+                    ui.label("Tempo map points (time track). Beat lines appear on the ruler.");
+                    let mut delete: Option<usize> = None;
+                    let tempo_len = self.project.tempo_points.len();
+                    for (i, point) in self.project.tempo_points.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut point.time_sec).speed(0.1).suffix(" s"));
+                            ui.add(egui::DragValue::new(&mut point.bpm).speed(1.0).range(20.0..=300.0).suffix(" BPM"));
+                            if ui.button("Delete").clicked() && tempo_len > 1 {
+                                delete = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = delete {
+                        self.project.tempo_points.remove(i);
+                        self.dirty = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut self.tempo_bpm).range(20.0..=300.0).suffix(" BPM"));
+                        if ui.button("Add Point at Playhead").clicked() {
+                            self.snapshot_named("Tempo Point");
+                            self.project.tempo_points.push(ruaudacity_core::model::TempoPoint {
+                                time_sec: self.playhead_frame / self.project.sample_rate as f64,
+                                bpm: self.tempo_bpm,
+                            });
+                            self.project.tempo_points.sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap_or(std::cmp::Ordering::Equal));
+                            self.dirty = true;
+                        }
+                    });
+                }
+                "Realtime" => {
+                    let Some(id) = self.selected_track else {
+                        ui.label("Select a track first.");
+                        return;
+                    };
+                    let track_name = self.project.track(id).map(|t| t.name.clone()).unwrap_or_default();
+                    ui.heading(format!("Realtime effects: {track_name}"));
+                    ui.label("Applied non-destructively in playback and export, in order.");
+                    let mut action: Option<(usize, &str)> = None;
+                    if let Some(track) = self.project.track_mut(id) {
+                        for (i, slot) in track.realtime.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut slot.bypass, "Bypass");
+                                ui.strong(&slot.name);
+                                if ui.button("Up").clicked() { action = Some((i, "up")); }
+                                if ui.button("Down").clicked() { action = Some((i, "down")); }
+                                if ui.button("Remove").clicked() { action = Some((i, "remove")); }
+                            });
+                            for param in &mut slot.params {
+                                ui.add(egui::Slider::new(param, -60.0..=60.0));
+                            }
+                        }
+                        if track.realtime.is_empty() {
+                            ui.label("No realtime effects yet.");
+                        }
+                    }
+                    if let Some((i, what)) = action {
+                        self.snapshot_named("Realtime Effects");
+                        if let Some(track) = self.project.track_mut(id) {
+                            match what {
+                                "remove" => { track.realtime.remove(i); }
+                                "up" if i > 0 => track.realtime.swap(i, i - 1),
+                                "down" if i + 1 < track.realtime.len() => track.realtime.swap(i, i + 1),
+                                _ => {}
+                            }
+                        }
+                        self.dirty = true;
+                    }
+                    ui.separator();
+                    ui.label("Add effect:");
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, params) in REALTIME_EFFECTS {
+                            if ui.button(*name).clicked() {
+                                self.snapshot_named("Add Realtime Effect");
+                                if let Some(track) = self.project.track_mut(id) {
+                                    track.realtime.push(RealtimeSlot {
+                                        name: name.to_string(),
+                                        params: params.to_vec(),
+                                        bypass: false,
+                                    });
+                                }
+                                self.dirty = true;
+                            }
+                        }
+                    });
+                }
+                "Macros" => {
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply Fade Ends").clicked() {
+                            self.snapshot_named("Macro Fade Ends");
+                            match ruaudacity_core::advanced::apply_macro(&mut self.project, &ruaudacity_core::advanced::fade_ends()) {
+                                Ok(log) => { self.peak_cache.clear(); self.status = log.join("; "); }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if ui.button("Apply MP3 Conversion").clicked() {
+                            self.snapshot_named("Macro MP3 Conversion");
+                            match ruaudacity_core::advanced::apply_macro(&mut self.project, &ruaudacity_core::advanced::mp3_conversion()) {
+                                Ok(log) => { self.peak_cache.clear(); self.status = log.join("; "); }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                    });
+                    ui.label("Macro (Audacity-like text format):");
+                    ui.add(egui::TextEdit::multiline(&mut self.macro_text).desired_rows(6).code_editor());
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply Macro").clicked() {
+                            match Macro::from_text(&self.macro_text) {
+                                Ok(mac) => {
+                                    self.snapshot_named("Apply Macro");
+                                    match ruaudacity_core::advanced::apply_macro(&mut self.project, &mac) {
+                                        Ok(log) => { self.peak_cache.clear(); self.dirty = true; self.status = log.join("; "); }
+                                        Err(e) => self.status = e,
+                                    }
+                                }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        if ui.button("Save Macro...").clicked() {
+                            self.open_file_dialog(FileMode::MacroSave);
+                        }
+                        if ui.button("Load Macro...").clicked() {
+                            self.open_file_dialog(FileMode::MacroLoad);
+                        }
+                    });
+                    ui.separator();
+                    ui.label("Script (same commands as: ruaudacity script <file>):");
+                    ui.add(egui::TextEdit::multiline(&mut self.script_text).desired_rows(5).code_editor());
+                    if ui.button("Run Script").clicked() {
+                        self.snapshot_named("Run Script");
+                        match ruaudacity_core::advanced::run_script(&mut self.project, &self.script_text.clone()) {
+                            Ok(log) => { self.peak_cache.clear(); self.dirty = true; self.status = log.join("; "); }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                }
+                "Nyquist" => {
+                    ui.label("Nyquist subset interpreter. Generate code creates a track; process code with *track* applies to the selected track selection.");
+                    ui.add(egui::TextEdit::multiline(&mut self.nyquist_code).desired_rows(8).code_editor());
+                    if ui.button("Run").clicked() {
+                        let sr = self.project.sample_rate;
+                        let input = self.selected_track.and_then(|id| self.project.track(id)).map(|track| {
+                            let range = self.local_range(track);
+                            Sound { channels: track.channels.iter().map(|ch| ch[range.0..range.1].to_vec()).collect(), sample_rate: sr }
+                        });
+                        match nyquist::run_nyquist(&self.nyquist_code.clone(), input, sr) {
+                            Ok(NyquistResult::Sound(sound)) => {
+                                self.snapshot_named("Nyquist Prompt");
+                                let track = Track::new(0, "Nyquist", sound.channels, sr);
+                                let id = self.project.add_track(track);
+                                self.selected_track = Some(id);
+                                self.dirty = true;
+                                self.status = "Nyquist result added as a new track".to_string();
+                            }
+                            Ok(other) => self.status = format!("Nyquist result: {other:?}"),
+                            Err(e) => self.status = format!("Nyquist failed: {e}"),
+                        }
+                    }
+                    ui.separator();
+                    ui.label(format!("Plug-ins found in {}: {}", config_dir().join("plugins").display(), self.nyquist_plugins.len()));
+                    for (plugin, path) in self.nyquist_plugins.clone() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} ({})", plugin.name, plugin.plugin_type.as_str()));
+                            ui.label(path.display().to_string());
+                            if ui.button("Run").clicked() {
+                                self.run_nyquist_plugin(&plugin.name);
+                            }
+                        });
+                    }
+                    if ui.button("Rescan Plug-ins").clicked() {
+                        self.nyquist_plugins = scan_nyquist_plugins();
+                    }
+                }
+                "Plugins" => {
+                    ui.label("CLAP, VST3, LV2, LADSPA and VST2 plug-ins discovered in standard folders.");
+                    ui.label("Discovery and parameter metadata work; native hosting is not implemented yet and processing reports that honestly instead of faking audio.");
+                    if ui.button("Rescan").clicked() {
+                        self.plugins = compat::scan_plugins();
+                    }
+                    if self.plugins.is_empty() {
+                        ui.label("No plug-ins found.");
+                    }
+                    let plugins = self.plugins.clone();
+                    for plugin in &plugins {
+                        ui.separator();
+                        ui.strong(format!("{} [{}]", plugin.name, plugin.format.label()));
+                        ui.label(plugin.path.display().to_string());
+                        for param in compat::plugin_parameters(plugin) {
+                            ui.label(format!("  {} (default {:?})", param.name, param.default));
+                        }
+                        if ui.button(format!("Process Selection with {}", plugin.name)).clicked() {
+                            let mut channels: Vec<Vec<f32>> = Vec::new();
+                            match compat::process_plugin_offline(plugin, &mut channels, self.project.sample_rate) {
+                                Ok(()) => self.status = "Plug-in processed selection".to_string(),
+                                Err(e) => self.status = format!("{e}"),
+                            }
+                        }
+                    }
+                }
+                "PlotSpectrum" => {
+                    let Some(id) = self.selected_track.or_else(|| self.project.tracks.first().map(|t| t.id)) else {
+                        ui.label("No track to analyze.");
+                        return;
+                    };
+                    let Some(track) = self.project.track(id).cloned() else { return };
+                    let range = self.local_range(&track);
+                    let mono: Vec<f32> = if track.channels.is_empty() {
+                        Vec::new()
+                    } else {
+                        (range.0..range.1).map(|i| track.channels.iter().map(|ch| ch[i]).sum::<f32>() / track.channels.len() as f32).collect()
+                    };
+                    let points = spectral::plot_spectrum(&mono, track.sample_rate, 4096, 240);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(520.0, 260.0), egui::Sense::hover());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(250, 250, 250));
+                    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)));
+                    for db in [0.0f32, -30.0, -60.0, -90.0] {
+                        let y = rect.bottom() - (db + 100.0) / 100.0 * rect.height();
+                        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                            egui::Stroke::new(0.5_f32, egui::Color32::from_rgb(210, 210, 210)));
+                        painter.text(egui::pos2(rect.left() + 3.0, y), egui::Align2::LEFT_CENTER,
+                            format!("{db:.0} dB"), egui::FontId::proportional(9.0), egui::Color32::from_rgb(90, 90, 90));
+                    }
+                    let nyquist_hz = track.sample_rate as f32 / 2.0;
+                    for freq in [100.0f32, 1000.0, 10000.0] {
+                        if freq < nyquist_hz {
+                            let x = rect.left() + (freq.ln() - 20.0f32.ln()) / (nyquist_hz.ln() - 20.0f32.ln()) * rect.width();
+                            painter.text(egui::pos2(x, rect.bottom() - 2.0), egui::Align2::CENTER_BOTTOM,
+                                if freq >= 1000.0 { format!("{:.0}k", freq / 1000.0) } else { format!("{freq:.0}") },
+                                egui::FontId::proportional(9.0), egui::Color32::from_rgb(90, 90, 90));
+                        }
+                    }
+                    let line: Vec<egui::Pos2> = points.iter().map(|(freq, db)| {
+                        let x = rect.left() + (freq.ln() - 20.0f32.ln()) / (nyquist_hz.ln() - 20.0f32.ln()) * rect.width();
+                        let y = rect.bottom() - ((db + 100.0) / 100.0).clamp(0.0, 1.0) * rect.height();
+                        egui::pos2(x, y)
+                    }).collect();
+                    painter.add(egui::Shape::line(line, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(40, 90, 180))));
+                    if let Some((freq, db)) = points.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)) {
+                        ui.label(format!("Peak: {freq:.1} Hz at {db:.1} dB"));
+                    }
+                }
+                "Preferences" => {
+                    let categories = ["Devices", "Playback", "Recording", "Quality", "Interface", "Tracks", "Import/Export", "Shortcuts"];
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            for (i, name) in categories.iter().enumerate() {
+                                if ui.selectable_label(self.pref_category == i, *name).clicked() {
+                                    self.pref_category = i;
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            match self.pref_category {
+                                0 => {
+                                    ui.label("Input device (empty = system default):");
+                                    ui.text_edit_singleline(&mut self.prefs.devices.input_device);
+                                    ui.label("Output device (empty = system default):");
+                                    ui.text_edit_singleline(&mut self.prefs.devices.output_device);
+                                }
+                                1 => {
+                                    ui.add(egui::Slider::new(&mut self.prefs.playback.buffer_ms, 10..=1000).text("Buffer (ms)"));
+                                    ui.checkbox(&mut self.prefs.playback.software_playthrough, "Software playthrough");
+                                }
+                                2 => {
+                                    ui.checkbox(&mut self.prefs.recording.sound_activated, "Sound activated recording");
+                                    ui.add(egui::Slider::new(&mut self.prefs.recording.threshold_db, -80.0..=0.0).text("Threshold (dB)"));
+                                }
+                                3 => {
+                                    ui.add(egui::Slider::new(&mut self.prefs.quality.default_sample_rate, 8000..=192000).text("Default sample rate (Hz)"));
+                                }
+                                4 => {
+                                    ui.label("Theme:");
+                                    for (theme, name) in [(Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::HighContrast, "High Contrast")] {
+                                        if ui.radio(self.prefs.interface.theme == theme, name).clicked() {
+                                            self.prefs.interface.theme = theme;
+                                            self.theme_applied = None;
+                                        }
+                                    }
+                                    ui.label("Language:");
+                                    ui.text_edit_singleline(&mut self.prefs.interface.language);
+                                }
+                                5 => {
+                                    ui.checkbox(&mut self.prefs.tracks.show_spectrogram_default, "Show spectrogram by default");
+                                    ui.add(egui::Slider::new(&mut self.prefs.tracks.waveform_db_range, 24.0..=96.0).text("Waveform dB range"));
+                                    ui.checkbox(&mut self.prefs.snap_enabled, "Snap guides");
+                                    ui.add(egui::Slider::new(&mut self.prefs.autosave_minutes, 0..=60).text("Autosave (minutes, 0 = off)"));
+                                }
+                                6 => {
+                                    ui.add(egui::Slider::new(&mut self.prefs.import_export.export_bitrate_kbps, 64..=320).text("MP3 bitrate (kbps)"));
+                                    ui.label("Export format follows the file extension: wav, mp3, flac, ogg, aiff.");
+                                }
+                                _ => {
+                                    ui.label("One shortcut per line: Action=Key (for example Play=F5, Export=Ctrl+Shift+E).");
+                                    if self.shortcut_edit.is_empty() && !self.prefs.shortcuts.is_empty() {
+                                        self.shortcut_edit = self.prefs.shortcuts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+                                    }
+                                    ui.add(egui::TextEdit::multiline(&mut self.shortcut_edit).desired_rows(6).code_editor());
+                                    ui.label("Actions: Play, Record, Undo, Redo, Cut, Copy, Paste, Delete, SelectAll, Save, Open, Export, Label.");
+                                }
+                            }
+                        });
+                    });
+                    if ui.button("Save Preferences").clicked() {
+                        self.prefs.shortcuts.clear();
+                        for line in self.shortcut_edit.lines() {
+                            if let Some((action, key)) = line.split_once('=') {
+                                self.prefs.shortcuts.insert(action.trim().to_string(), key.trim().to_string());
+                            }
+                        }
+                        self.mp3_bitrate = self.prefs.import_export.export_bitrate_kbps;
+                        match self.prefs.save() {
+                            Ok(()) => self.status = format!("Preferences saved to {}", Preferences::config_path().display()),
+                            Err(e) => self.status = e,
+                        }
+                    }
+                }
+                _ => {
+                    ui.label("Unknown panel.");
+                }
+            });
+        open
     }
 }
 
@@ -2590,6 +4601,7 @@ impl RuAudacityApp {
             Dialog::Effect(mut effect) => {
                 let mut apply = false;
                 let mut cancel = false;
+                let mut get_profile = false;
                 egui::Window::new(effect.kind)
                     .collapsible(false)
                     .resizable(false)
@@ -2608,11 +4620,6 @@ impl RuAudacityApp {
                             "Change Pitch" => {
                                 ui.add(egui::Slider::new(&mut effect.a, -12.0..=12.0).text("Semitones"));
                                 ui.label("Basic WSOLA pitch shift. Expect artifacts on dense mixes.");
-                            }
-                            "Filter Curve EQ" => {
-                                ui.add(egui::Slider::new(&mut effect.a, -24.0..=24.0).text("Low shelf 200 Hz (dB)"));
-                                ui.add(egui::Slider::new(&mut effect.b, -24.0..=24.0).text("Mid 1 kHz (dB)"));
-                                ui.add(egui::Slider::new(&mut effect.c, -24.0..=24.0).text("High shelf 4 kHz (dB)"));
                             }
                             "Compressor" => {
                                 ui.add(egui::Slider::new(&mut effect.a, -60.0..=0.0).text("Threshold (dB)"));
@@ -2661,8 +4668,8 @@ impl RuAudacityApp {
                                 ui.add(egui::Slider::new(&mut effect.a, 20.0..=16000.0).logarithmic(true).text("Frequency (Hz)"));
                             }
                             "Loudness Normalization" => {
-                                ui.add(egui::Slider::new(&mut effect.a, -36.0..=-6.0).text("Target loudness (dB)"));
-                                ui.label("RMS based approximation, not certified LUFS.");
+                                ui.add(egui::Slider::new(&mut effect.a, -36.0..=-6.0).text("Target loudness (LUFS)"));
+                                ui.label("K-weighted LUFS (ITU-R BS.1770 style gating), ceiling -1 dBFS.");
                             }
                             "Paulstretch" => {
                                 ui.add(egui::Slider::new(&mut effect.a, 1.0..=64.0).text("Stretch factor"));
@@ -2694,6 +4701,101 @@ impl RuAudacityApp {
                                 ui.add(egui::Slider::new(&mut effect.a, 0.05..=5.0).text("Rate (Hz)"));
                                 ui.add(egui::Slider::new(&mut effect.b, 0.0..=1.0).text("Depth"));
                             }
+                            "Noise Reduction" => {
+                                ui.label("Step 1: select noise only, then Get Noise Profile. Step 2: select audio and Apply.");
+                                if ui.button("Get Noise Profile").clicked() {
+                                    get_profile = true;
+                                }
+                                ui.add(egui::Slider::new(&mut effect.a, 0.0..=48.0).text("Noise reduction (dB)"));
+                                ui.add(egui::Slider::new(&mut effect.b, 0.0..=24.0).text("Sensitivity (dB)"));
+                                ui.add(egui::Slider::new(&mut effect.c, 0.0..=12.0).text("Frequency smoothing (bands)"));
+                            }
+                            "Graphic EQ" => {
+                                let bands = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+                                ui.horizontal(|ui| {
+                                    for (i, band) in bands.iter().enumerate() {
+                                        ui.vertical(|ui| {
+                                            ui.add(egui::Slider::new(&mut effect.gains[i], -24.0..=24.0).vertical());
+                                            ui.label(*band);
+                                        });
+                                    }
+                                });
+                            }
+                            "Filter Curve EQ" => {
+                                ui.label("Drag points to draw the EQ curve. Click to add a point.");
+                                let (rect, response) = ui.allocate_exact_size(egui::vec2(460.0, 180.0), egui::Sense::click_and_drag());
+                                let painter = ui.painter();
+                                painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(250, 250, 250));
+                                painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)));
+                                let zero_y = rect.center().y;
+                                painter.line_segment([egui::pos2(rect.left(), zero_y), egui::pos2(rect.right(), zero_y)],
+                                    egui::Stroke::new(0.5_f32, egui::Color32::from_rgb(180, 180, 180)));
+                                let to_pos = |freq: f32, db: f32| {
+                                    let x = rect.left() + (freq.ln() - 20.0f32.ln()) / (20000.0f32.ln() - 20.0f32.ln()) * rect.width();
+                                    let y = zero_y - db / 24.0 * (rect.height() / 2.0);
+                                    egui::pos2(x, y)
+                                };
+                                let line: Vec<egui::Pos2> = effect.points.iter().map(|(f, db)| to_pos(*f, *db)).collect();
+                                painter.add(egui::Shape::line(line, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(40, 90, 180))));
+                                for (freq, db) in &effect.points {
+                                    painter.circle_filled(to_pos(*freq, *db), 4.0, egui::Color32::from_rgb(200, 60, 40));
+                                }
+                                if response.dragged() || response.clicked() {
+                                    if let Some(pos) = response.interact_pointer_pos() {
+                                        let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                                        let freq = (20.0f32.ln() + frac * (20000.0f32.ln() - 20.0f32.ln())).exp();
+                                        let db = ((zero_y - pos.y) / (rect.height() / 2.0) * 24.0).clamp(-24.0, 24.0);
+                                        if let Some(point) = effect.points.iter_mut().min_by(|a, b| (a.0.ln() - freq.ln()).abs().partial_cmp(&(b.0.ln() - freq.ln()).abs()).unwrap_or(std::cmp::Ordering::Equal)) {
+                                            if (point.0.ln() - freq.ln()).abs() < 0.35 {
+                                                *point = (freq, db);
+                                            } else if response.clicked() {
+                                                effect.points.push((freq, db));
+                                            }
+                                        }
+                                        effect.points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                                    }
+                                }
+                                ui.label(format!("{} points", effect.points.len()));
+                            }
+                            "Adjustable Fade" => {
+                                ui.add(egui::Slider::new(&mut effect.a, 0.1..=4.0).text("Curve exponent"));
+                                let mut fade_out = effect.b >= 0.5;
+                                ui.checkbox(&mut fade_out, "Fade out (unchecked = fade in)");
+                                effect.b = if fade_out { 1.0 } else { 0.0 };
+                            }
+                            "Crossfade Clips" => {
+                                ui.add(egui::Slider::new(&mut effect.a, 0.05..=10.0).text("Crossfade length (seconds)"));
+                            }
+                            "Crossfade Tracks" => {
+                                ui.label("Fades the first track out and the second track in over the selection.");
+                            }
+                            "Delay" => {
+                                ui.add(egui::Slider::new(&mut effect.a, 0.05..=2.0).text("Delay time (seconds)"));
+                                ui.add(egui::Slider::new(&mut effect.b, 0.0..=0.95).text("Feedback"));
+                                ui.add(egui::Slider::new(&mut effect.c, 0.0..=1.0).text("Mix"));
+                            }
+                            "Legacy Compressor" | "Multiband Compressor" => {
+                                ui.add(egui::Slider::new(&mut effect.a, -60.0..=0.0).text("Threshold (dB)"));
+                                ui.add(egui::Slider::new(&mut effect.b, 1.0..=20.0).text("Ratio"));
+                                ui.add(egui::Slider::new(&mut effect.c, 0.0..=24.0).text("Makeup gain (dB)"));
+                            }
+                            "Lookahead Limiter" => {
+                                ui.add(egui::Slider::new(&mut effect.a, -24.0..=0.0).text("Ceiling (dB)"));
+                            }
+                            "Spectral Delete" | "Spectral Filter" => {
+                                ui.label("Drag in a spectrogram view to select frequencies, or set the band here.");
+                                ui.add(egui::Slider::new(&mut effect.a, 20.0..=16000.0).logarithmic(true).text("Low frequency (Hz)"));
+                                ui.add(egui::Slider::new(&mut effect.b, 20.0..=20000.0).logarithmic(true).text("High frequency (Hz)"));
+                                if effect.kind == "Spectral Filter" {
+                                    ui.add(egui::Slider::new(&mut effect.c, -48.0..=24.0).text("Gain (dB)"));
+                                }
+                            }
+                            "Repair" => {
+                                ui.label("Interpolates over the middle of the selection. Select a short damaged region first.");
+                            }
+                            "Studio Fade Out" => {
+                                ui.label("Exponential studio-style fade to silence over the selection.");
+                            }
                             _ => {}
                         }
                         ui.horizontal(|ui| {
@@ -2705,7 +4807,25 @@ impl RuAudacityApp {
                             }
                         });
                     });
-                if apply {
+                if get_profile {
+                    if let Some(id) = self
+                        .selected_track
+                        .or_else(|| self.project.tracks.first().map(|t| t.id))
+                    {
+                        if let Some(track) = self.project.track(id).cloned() {
+                            let range = self.local_range(&track);
+                            self.noise_profile = Some(spectral::estimate_noise_profile(
+                                &track.channels,
+                                track.sample_rate,
+                                range.0,
+                                range.1,
+                                2048,
+                            ));
+                            self.status = "Noise profile captured. Now select the audio and Apply Noise Reduction.".to_string();
+                        }
+                    }
+                    reopen = Some(Dialog::Effect(effect));
+                } else if apply {
                     self.apply_effect_dialog(&effect);
                 } else if !cancel {
                     reopen = Some(Dialog::Effect(effect));
@@ -2735,6 +4855,13 @@ impl RuAudacityApp {
                                 egui::Slider::new(&mut generate.freq, 20.0..=8000.0)
                                     .logarithmic(true)
                                     .text("Frequency (Hz)"),
+                            );
+                        }
+                        if generate.kind == "Pluck" {
+                            ui.add(
+                                egui::Slider::new(&mut generate.freq, 40.0..=2000.0)
+                                    .logarithmic(true)
+                                    .text("Pitch (Hz)"),
                             );
                         }
                         if generate.kind == "Chirp" {
@@ -2798,6 +4925,11 @@ impl RuAudacityApp {
                     FileMode::SaveProject => "Save Project",
                     FileMode::ExportMix => "Export Audio",
                     FileMode::ExportTrack => "Export Selected Track",
+                    FileMode::ExportMultiple => "Export Multiple (file name prefix)",
+                    FileMode::SampleData => "Sample Data Export",
+                    FileMode::SaveMidi => "Export MIDI",
+                    FileMode::MacroLoad => "Load Macro",
+                    FileMode::MacroSave => "Save Macro",
                 };
                 let mut confirm = false;
                 let mut cancel = false;
@@ -2830,9 +4962,25 @@ impl RuAudacityApp {
                                         .to_ascii_lowercase();
                                     let wanted = match file.mode {
                                         FileMode::OpenAudio => {
-                                            matches!(ext.as_str(), "wav" | "mp3" | "flac" | "ogg")
+                                            matches!(
+                                                ext.as_str(),
+                                                "wav"
+                                                    | "mp3"
+                                                    | "flac"
+                                                    | "ogg"
+                                                    | "aiff"
+                                                    | "aif"
+                                                    | "m4a"
+                                                    | "aac"
+                                                    | "mid"
+                                                    | "midi"
+                                                    | "aup3"
+                                                    | "aup4"
+                                            )
                                         }
-                                        FileMode::OpenProject => ext == "ruaudacity",
+                                        FileMode::OpenProject => {
+                                            matches!(ext.as_str(), "ruaudacity" | "aup3" | "aup4")
+                                        }
                                         _ => true,
                                     };
                                     if !wanted {
@@ -2871,7 +5019,11 @@ impl RuAudacityApp {
                             ui.label("File name:");
                             ui.text_edit_singleline(&mut file.filename);
                         });
-                        if matches!(file.mode, FileMode::ExportMix | FileMode::ExportTrack) {
+                        if matches!(
+                            file.mode,
+                            FileMode::ExportMix | FileMode::ExportTrack | FileMode::ExportMultiple
+                        ) {
+                            ui.label("Format follows the extension: .wav .mp3 .flac .ogg .aiff");
                             ui.horizontal(|ui| {
                                 ui.label("WAV format:");
                                 for depth in
@@ -2884,6 +5036,18 @@ impl RuAudacityApp {
                                     );
                                 }
                             });
+                            ui.add(
+                                egui::Slider::new(&mut self.mp3_bitrate, 64..=320)
+                                    .text("MP3 bitrate (kbps)"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.flac_level, 0..=8)
+                                    .text("FLAC compression level"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.ogg_quality, -1.0..=10.0)
+                                    .text("OGG quality"),
+                            );
                         }
                         ui.horizontal(|ui| {
                             let confirm_label = match file.mode {
@@ -2914,13 +5078,39 @@ impl RuAudacityApp {
                         }
                         FileMode::ExportMix => self.export_mix_to(&path),
                         FileMode::ExportTrack => self.export_track_to(&path),
+                        FileMode::ExportMultiple => self.export_multiple_to(&path),
+                        FileMode::SampleData => self.export_sample_data_to(&path),
+                        FileMode::SaveMidi => self.export_midi_to(&path),
+                        FileMode::MacroSave => {
+                            match Macro::from_text(&self.macro_text.clone())
+                                .and_then(|mac| mac.save_to_path(&path))
+                            {
+                                Ok(()) => self.status = format!("Saved macro {}", path.display()),
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        FileMode::MacroLoad => match Macro::load_from_path(&path) {
+                            Ok(mac) => {
+                                self.macro_text = mac.to_text();
+                                self.dialog = Some(Dialog::Panel("Macros"));
+                                self.status = format!("Loaded macro {}", mac.name);
+                            }
+                            Err(e) => self.status = e,
+                        },
                     }
                 } else if !cancel {
                     reopen = Some(Dialog::File(file));
                 }
             }
+            Dialog::Panel(panel) => {
+                if self.show_panel(ctx, panel) {
+                    reopen = Some(Dialog::Panel(panel));
+                }
+            }
         }
-        self.dialog = reopen;
+        if self.dialog.is_none() {
+            self.dialog = reopen;
+        }
     }
 }
 
@@ -2973,7 +5163,57 @@ impl RuAudacityApp {
 
     fn analyze_action(&mut self, kind: &str) -> String {
         match kind {
+            "Beat Finder" => {
+                let Some(id) = self
+                    .selected_track
+                    .or_else(|| self.project.tracks.first().map(|t| t.id))
+                else {
+                    return "No track to analyze".to_string();
+                };
+                let Some(track) = self.project.track(id).cloned() else {
+                    return "No track to analyze".to_string();
+                };
+                let beats = effects2::beat_finder(
+                    &track.channels,
+                    track.sample_rate,
+                    effects2::BeatFinderParams::default(),
+                );
+                self.snapshot_named("Beat Finder");
+                let base = track.offset_frames as f64 / track.sample_rate as f64;
+                for (i, beat) in beats.iter().enumerate() {
+                    self.project.markers.push(Marker {
+                        time_sec: base + beat,
+                        label: format!("Beat {}", i + 1),
+                    });
+                }
+                self.project
+                    .markers
+                    .sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap());
+                self.dirty = true;
+                format!(
+                    "Beat Finder found {} beats on {}. Labels added.",
+                    beats.len(),
+                    track.name
+                )
+            }
             "Contrast" => {
+                if let Some(foreground) = self.contrast_foreground {
+                    let background = self
+                        .selection_range()
+                        .unwrap_or((0, self.project.total_frames()));
+                    let rendered = self.rendered_project();
+                    let rms_of = |range: (usize, usize)| -> f32 {
+                        let mix = mixdown(&rendered, range);
+                        if mix.is_empty() {
+                            return -90.0;
+                        }
+                        let mean = mix.iter().map(|s| s * s).sum::<f32>() / mix.len() as f32;
+                        dsp::gain_to_db(mean.sqrt())
+                    };
+                    let fg = rms_of(foreground);
+                    let bg = rms_of(background);
+                    return format!("Foreground RMS {fg:.2} dB\nBackground RMS {bg:.2} dB\nContrast {:.2} dB (WCAG target for speech is about 20 dB)", fg - bg);
+                }
                 let ids = self.target_track_ids();
                 let mut lines = Vec::new();
                 for id in ids {

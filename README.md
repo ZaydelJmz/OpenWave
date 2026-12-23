@@ -3,54 +3,98 @@
 Version 1.0.0, by AunuCore.
 
 ruAudacity is an independent Rust reimplementation of the Audacity workflow:
-multitrack recording and editing, waveform timeline, selection editing,
-generate tools, process effects, analyze tools, and project files, in one
-native desktop binary. Its feature set and interface were audited against
-the Audacity open-source project, version 4.1.0 in development, commit
-fe3b398a2bce240b02d5a8fc5d0090852f99d1a5, audited on 2026-12-23. See
-docs/PARITY.md for the module by module audit matrix.
+multitrack recording and editing, waveform and spectrogram timeline,
+selection editing, generate tools, process effects, analyze tools, macros,
+and project files, in one native desktop binary. Its feature set and
+interface were audited against the Audacity open-source project, version
+4.1.0 in development, commit fe3b398a2bce240b02d5a8fc5d0090852f99d1a5,
+audited on 2026-12-23. See docs/PARITY.md for the module by module audit
+matrix.
 
 ruAudacity contains no Audacity code, icons, or artwork. It is not
 affiliated with Audacity or Muse Group. Audacity is a trademark of Muse
 Group.
+
+## How much lighter
+
+The Linux download is 7.29 MB, about 10.1 times smaller than
+Audacity 4.0.2's 73.73 MB Linux x86_64 AppImage. The release binary itself
+is 16.06 MB. Every number behind that sentence, the method, the
+official sources, and the arithmetic are in docs/BENCHMARKS.md. Only
+comparable pairs are compared: download package against download package
+on the same platform. No startup or memory ratio is claimed, because
+those were not measured under identical conditions.
 
 ## Features
 
 - Audacity style layout: File, Edit, Select, View, Transport, Tracks,
   Generate, Effect, Analyze, Tools, Help menus, transport toolbar with
   Pause, Play, Stop, Skip to Start, Skip to End, Record, and Loop, level
-  meters, time ruler, track control panels, selection toolbar, status bar.
-- Import WAV, MP3, FLAC, and OGG Vorbis. Export mixdown or selected track
-  to WAV in 16-bit, 24-bit, or 32-bit float.
-- Multitrack timeline with waveform peak cache, zoom, horizontal scroll,
-  click and drag selection, playhead, loop selection, markers and labels.
+  meters, time ruler with tempo beat lines, track control panels,
+  selection toolbar, status bar. Light, dark, and high-contrast themes.
+- Import WAV, MP3, FLAC, OGG Vorbis, AIFF, M4A (AAC and ALAC), MIDI note
+  tracks, and Audacity .aup3 and .aup4 projects. Export mixdown, selected
+  track, or multiple files by track and label to WAV, MP3, FLAC, OGG
+  Vorbis, and AIFF, with bitrate, compression, and quality choices.
+- Metadata editor for title, artist, album, track, year, genre, and
+  comments, written as ID3 tags in MP3 and Vorbis comments in FLAC and
+  OGG. Recent files menu, persisted.
+- Multitrack timeline with waveform peak cache, per-track spectrogram
+  view with frequency selection, piano-roll note tracks, time track
+  tempo map, zoom, scroll, click and drag selection, snap guides to
+  labels, clip edges, and zero crossings, playhead, loop selection.
+- Editing: cut, copy, paste, delete, trim, silence, split, duplicate,
+  mix and render, multi-clip split, trim, rename, and move, gain and
+  pan automation envelopes, label editing, history panel with named
+  steps and click-to-jump, autosave with recovery.
+- Realtime effect stack per track with add, remove, reorder, bypass, and
+  parameters, applied non-destructively in playback and export.
 - Playback and recording through the default audio device, with graceful
   errors when no device exists.
-- Editing: cut, copy, paste, delete, trim, silence, split, duplicate,
-  mix and render, undo and redo.
-- Generate: Chirp, DTMF Tones, Noise, Rhythm Track, Silence, Tone.
-- Effects: Amplify, Auto Duck, Bass and Treble, Change Pitch, Change
-  Speed, Change Tempo, Click Removal, Clip Fix, Compressor, Distortion,
-  Echo, Fade In, Fade Out, Filter Curve EQ, High-Pass Filter, Invert,
-  Limiter, Loudness Normalization, Low-Pass Filter, Noise Gate, Normalize,
-  Notch Filter, Paulstretch, Phaser, Remove DC Offset, Repeat, Reverb,
-  Reverse, Sliding Stretch, Tremolo, Truncate Silence, Vocoder, Wahwah.
-- Analyze: Contrast, Find Clipping, Plot Spectrum, Regular Interval
-  Labels, Silence Finder, Sound Finder.
-- Native .ruaudacity project files with tracks, samples, gain, pan, mute,
-  solo, markers, and project rate.
-- Demo project with melody, bass, and hats, generated from synthesis.
-- CLI in the same binary: info, convert, demo, version.
+- Generate: Chirp, DTMF Tones, Noise, Pluck, Rhythm Track, Silence,
+  Tone, plus Nyquist generate plug-ins.
+- Effects: Adjustable Fade, Amplify, Auto Duck, Bass and Treble, Change
+  Pitch, Change Speed, Change Tempo, Click Removal, Clip Fix,
+  Compressor, Crossfade Clips, Crossfade Tracks, Delay, Distortion,
+  Echo, Fade In, Fade Out, Filter Curve EQ with a drawable curve,
+  Graphic EQ with 10 bands, High-Pass Filter, Invert, Legacy
+  Compressor, Limiter, Lookahead Limiter, Loudness Normalization with
+  K-weighted LUFS, Low-Pass Filter, Multiband Compressor, Noise Gate,
+  Noise Reduction with a Get Noise Profile workflow, Normalize, Notch
+  Filter, Paulstretch, Phaser, Remove DC Offset, Repair, Repeat,
+  Reverb, Reverse, Sliding Stretch, Spectral Delete, Spectral Filter,
+  Studio Fade Out, Tremolo, Truncate Silence, Vocoder, Wahwah, plus
+  Nyquist process plug-ins.
+- Analyze: Beat Finder, Contrast with foreground and background
+  selections, Find Clipping, Plot Spectrum graph window, Regular
+  Interval Labels, Sample Data Export, Silence Finder, Sound Finder.
+- Macros manager with bundled Fade Ends and MP3 Conversion macros,
+  macro save and load, and a headless script runner.
+- Nyquist subset interpreter: load .ny plug-ins from the plugins folder
+  and they appear in the Generate and Effect menus by type.
+- CLAP, VST3, LV2, LADSPA, and VST2 plug-in discovery with parameter
+  metadata. Native plug-in hosting is not implemented yet and says so
+  honestly instead of faking audio. See docs/PARITY.md.
+- Preferences dialog with Devices, Playback, Recording, Quality,
+  Interface, Tracks, Import/Export, and Shortcuts categories, persisted
+  to a config file, with shortcut customization for main actions.
+- Help > Check for Updates against GitHub releases, graceful offline.
+- Native .ruaudacity project files and a synthesized demo project.
+- CLI in the same binary: info, convert, demo, script, nyquist,
+  plugins, update-check, version.
 
 Some effects are basic quality by design in 1.0.0. Pitch shift and tempo
-change use a simple WSOLA implementation. Loudness normalization is an RMS
-based approximation, not a certified LUFS measurement. The vocoder and
-Paulstretch are simple granular and band envelope implementations.
+change use a simple WSOLA implementation. Loudness normalization uses
+K-weighted LUFS with simplified gating and a sample-peak ceiling, not a
+certified true-peak meter. The vocoder and Paulstretch are simple
+implementations. docs/PARITY.md lists every partial and missing piece,
+including the proprietary parts that cannot be reimplemented: Audacity
+cloud and audio.com, and Audio Unit plug-ins.
 
 ## Build
 
-Requirements: Rust stable, and on Linux the ALSA development files for
-audio device access.
+Requirements: Rust stable, a C compiler for the bundled MP3 encoder and
+SQLite, and on Linux the ALSA development files for audio device access.
 
     cargo build --release
 
@@ -62,27 +106,49 @@ The binary is target/release/ruaudacity.
     ruaudacity --demo
     ruaudacity song.mp3
     ruaudacity info song.mp3
-    ruaudacity convert song.mp3 song.wav
-    ruaudacity demo demo.wav
+    ruaudacity convert song.mp3 song.flac
+    ruaudacity demo demo.mp3
+    ruaudacity script my-macro.txt
+    ruaudacity nyquist plugin.ny out.wav
+    ruaudacity plugins
+    ruaudacity update-check
     ruaudacity --version
 
 ## Architecture
 
-- crates/ruaudacity-core: audio model, DSP, effects, editing, generate,
-  file IO, mixdown, and the project format. Fully unit tested, no GUI.
-- crates/ruaudacity: egui desktop interface, cpal playback and recording,
-  and the CLI.
+- crates/ruaudacity-core: audio model, DSP, spectral processing, effects,
+  editing, generate, encoders, metadata, MIDI, .aup3/.aup4 import,
+  macros and scripting, the Nyquist subset interpreter, plug-in
+  discovery, and the project format. Unit tested, no GUI.
+- crates/ruaudacity: egui desktop interface, cpal playback and
+  recording, and the CLI.
+
+## Contributing
+
+Issues and pull requests are welcome. This first release deliberately
+ships the full feature surface with honest partials, so bug reports with
+a file that fails, and small focused fixes, are the fastest way to help.
+See CONTRIBUTING.md for build and test commands and good first issues,
+and docs/PARITY.md for what is partial or missing.
+
+Good first issues:
+
+- Extend the Nyquist subset so more Audacity .ny plug-ins run.
+- Opus import and export.
+- Independent overlapping clip dragging inside one track in the GUI.
+- Draw tool and multi-tool.
+- Label export.
+- Certified true-peak loudness metering.
+- Native CLAP or LV2 hosting in a sandboxed process.
+- Play at speed and scrubbing.
 
 ## Roadmap
 
-- MP3 and FLAC export, OGG export.
-- VST3, CLAP, and LV2 plugin hosting, realtime effect stacks.
-- Spectrogram view and spectral editing.
-- Nyquist compatible scripting and macros.
-- .aup3 and .aup4 project import.
-- Preferences dialog, themes, and customizable shortcuts.
-- Noise Reduction with noise profile, Graphic EQ, and the remaining
-  Audacity built-in effects listed in docs/PARITY.md.
+- Native plug-in hosting, starting with CLAP or LV2 in a sandbox.
+- Full Nyquist compatibility.
+- Opus and FFmpeg format coverage.
+- Higher quality pitch, tempo, and time stretching.
+- Punch and roll recording, timer recording, workspace layouts.
 
 ## License
 

@@ -8,6 +8,55 @@ pub struct Marker {
     pub label: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MetadataData {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub track_number: String,
+    pub year: String,
+    pub genre: String,
+    pub comments: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClipData {
+    pub id: u64,
+    pub name: String,
+    pub start_frames: usize,
+    pub length_frames: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RealtimeSlot {
+    pub name: String,
+    pub params: Vec<f32>,
+    pub bypass: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NoteData {
+    pub start_sec: f64,
+    pub dur_sec: f64,
+    pub pitch: u8,
+    pub velocity: u8,
+    pub channel: u8,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TempoPoint {
+    pub time_sec: f64,
+    pub bpm: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackKind {
+    #[default]
+    Wave,
+    Note,
+    Time,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Track {
     pub id: u64,
@@ -22,6 +71,20 @@ pub struct Track {
     pub solo: bool,
     /// Start position of the track content on the project timeline, in frames.
     pub offset_frames: usize,
+    #[serde(default)]
+    pub clips: Vec<ClipData>,
+    #[serde(default)]
+    pub gain_envelope: Vec<(usize, f32)>,
+    #[serde(default)]
+    pub pan_envelope: Vec<(usize, f32)>,
+    #[serde(default)]
+    pub realtime: Vec<RealtimeSlot>,
+    #[serde(default)]
+    pub spectrogram: bool,
+    #[serde(default)]
+    pub notes: Vec<NoteData>,
+    #[serde(default)]
+    pub kind: TrackKind,
 }
 
 impl Track {
@@ -50,6 +113,13 @@ impl Track {
             mute: false,
             solo: false,
             offset_frames: 0,
+            clips: Vec::new(),
+            gain_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
+            realtime: Vec::new(),
+            spectrogram: false,
+            notes: Vec::new(),
+            kind: TrackKind::Wave,
         }
     }
 
@@ -114,6 +184,10 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub markers: Vec<Marker>,
     pub next_track_id: u64,
+    #[serde(default)]
+    pub metadata: MetadataData,
+    #[serde(default)]
+    pub tempo_points: Vec<TempoPoint>,
 }
 
 impl Default for Project {
@@ -130,6 +204,11 @@ impl Project {
             tracks: Vec::new(),
             markers: Vec::new(),
             next_track_id: 1,
+            metadata: MetadataData::default(),
+            tempo_points: vec![TempoPoint {
+                time_sec: 0.0,
+                bpm: 120.0,
+            }],
         }
     }
 

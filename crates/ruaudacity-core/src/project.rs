@@ -17,7 +17,7 @@ struct ProjectFile {
 /// inside the file, so a project is a single self-contained file.
 pub fn save_project(project: &Project, path: &Path) -> Result<(), String> {
     let file = ProjectFile {
-        format_version: 1,
+        format_version: 2,
         project: project.clone(),
     };
     let body = bincode::serialize(&file).map_err(|e| format!("Serialize failed: {e}"))?;
@@ -34,7 +34,7 @@ pub fn load_project(path: &Path) -> Result<Project, String> {
     }
     let file: ProjectFile = bincode::deserialize(&bytes[MAGIC.len()..])
         .map_err(|e| format!("Project file is damaged: {e}"))?;
-    if file.format_version != 1 {
+    if file.format_version != 2 {
         return Err(format!(
             "Unsupported project format version {}",
             file.format_version

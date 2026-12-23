@@ -21,9 +21,6 @@ pub fn mixdown(project: &Project, range: FrameRange) -> Vec<f32> {
             continue;
         }
         let gain = db_to_gain(track.gain_db);
-        // Constant power pan law.
-        let pan_angle = (track.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-        let (pan_r, pan_l) = pan_angle.sin_cos();
         let track_start = track.offset_frames;
         let track_end = track.end_frame();
         let overlap_start = start.max(track_start);
@@ -34,6 +31,15 @@ pub fn mixdown(project: &Project, range: FrameRange) -> Vec<f32> {
         for frame in overlap_start..overlap_end {
             let src = frame - track_start;
             let dst = (frame - start) * 2;
+            // Automation envelopes: gain points are linear multipliers,
+            // pan points override track pan, both interpolated.
+            let env_gain = envelope_value(&track.gain_envelope, src).unwrap_or(1.0);
+            let pan = envelope_value(&track.pan_envelope, src)
+                .unwrap_or(track.pan)
+                .clamp(-1.0, 1.0);
+            let pan_angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let (pan_r, pan_l) = pan_angle.sin_cos();
+            let gain = gain * env_gain;
             if track.channels.len() == 1 {
                 let s = track.channels[0][src] * gain;
                 out[dst] += s * pan_l * std::f32::consts::SQRT_2;
@@ -75,6 +81,28 @@ pub fn stats(samples: &[f32]) -> AudioStats {
         dc_offset: dc,
         clipping_samples: samples.iter().filter(|s| s.abs() >= 0.999).count(),
     }
+}
+
+/// Linear interpolation over sorted (frame, value) envelope points.
+pub fn envelope_value(points: &[(usize, f32)], frame: usize) -> Option<f32> {
+    if points.is_empty() {
+        return None;
+    }
+    if frame <= points[0].0 {
+        return Some(points[0].1);
+    }
+    for pair in points.windows(2) {
+        let (f0, v0) = pair[0];
+        let (f1, v1) = pair[1];
+        if frame <= f1 {
+            if f1 == f0 {
+                return Some(v1);
+            }
+            let t = (frame - f0) as f32 / (f1 - f0) as f32;
+            return Some(v0 + (v1 - v0) * t);
+        }
+    }
+    points.last().map(|p| p.1)
 }
 
 #[cfg(test)]
