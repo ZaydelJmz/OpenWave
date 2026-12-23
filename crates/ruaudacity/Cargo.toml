@@ -1,0 +1,18 @@
+[package]
+name = "ruaudacity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "ruAudacity, an independent Rust reimplementation of the Audacity workflow"
+
+[[bin]]
+name = "ruaudacity"
+path = "src/main.rs"
+
+[dependencies]
+ruaudacity-core = { path = "../ruaudacity-core" }
+eframe = "0.29"
+egui = "0.29"
+cpal = "0.15"

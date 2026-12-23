@@ -1,0 +1,14 @@
+[package]
+name = "ruaudacity-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core audio model, DSP, file IO and project format for ruAudacity"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"
+hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm"] }
