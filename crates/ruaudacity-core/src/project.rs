@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::generate::{tone, white_noise, Waveform};
+use crate::generate::white_noise;
 use crate::model::{Marker, Project, Track};
 
 const MAGIC: &[u8; 8] = b"RUAUD001";
@@ -55,37 +55,56 @@ pub fn demo_project() -> Project {
     let total_sec = beat * 4.0 * bars as f64;
     let frames = (total_sec * sr as f64) as usize;
 
-    // Melody: A minor arpeggio, one note per eighth.
+    // Melody: A minor arpeggio plucks, one note per eighth, with a
+    // short gap and exponential decay so the waveform reads as notes.
     let notes = [
         440.0f32, 523.25, 659.25, 880.0, 659.25, 523.25, 587.33, 440.0,
     ];
+    let velocities = [1.0f32, 0.62, 0.85, 0.7, 0.92, 0.6, 0.8, 0.66];
     let mut melody = vec![0.0f32; frames];
     let eighth = (beat / 2.0 * sr as f64) as usize;
     for step in 0..(bars * 8) {
         let freq = notes[step % notes.len()];
-        let note = tone(Waveform::Triangle, freq, sr, beat / 2.0, 0.45);
+        let vel = velocities[step % velocities.len()];
+        let note_frames = (eighth as f64 * 0.9) as usize;
         let start = step * eighth;
-        for (i, s) in note.iter().enumerate() {
-            if start + i < frames {
-                let env = 1.0 - (i as f32 / note.len() as f32) * 0.6;
-                melody[start + i] += s * env;
+        for i in 0..note_frames {
+            if start + i >= frames {
+                break;
             }
+            let t = i as f64 / sr as f64;
+            let env = 0.25 + 0.75 * (-2.0 * i as f64 / note_frames as f64).exp() as f32;
+            let fundamental = (2.0 * std::f64::consts::PI * freq as f64 * t).sin() as f32;
+            let harmonic = (2.0 * std::f64::consts::PI * freq as f64 * 2.0 * t).sin() as f32;
+            melody[start + i] += (fundamental * 0.42 + harmonic * 0.13) * env * vel;
         }
     }
     let mut melody_track = Track::new(0, "Melody", vec![melody], sr);
     melody_track.gain_db = -3.0;
     project.add_track(melody_track);
 
-    // Bass: root notes per bar.
+    // Bass: one note per beat with gaps and a decaying envelope, so it
+    // does not render as a solid block.
     let roots = [110.0f32, 87.31, 130.81, 98.0];
     let mut bass = vec![0.0f32; frames];
-    let bar_frames = (beat * 4.0 * sr as f64) as usize;
-    for (bar, root) in roots.iter().enumerate().take(bars) {
-        let note = tone(Waveform::Sine, *root, sr, beat * 4.0, 0.6);
-        let start = bar * bar_frames;
-        for (i, s) in note.iter().enumerate() {
-            if start + i < frames {
-                bass[start + i] += s;
+    let beat_frames = (beat * sr as f64) as usize;
+    for bar in 0..bars {
+        let root = roots[bar % roots.len()];
+        let pattern = [root, root, root * 1.5, root * 2.0];
+        for (b, freq) in pattern.iter().enumerate() {
+            let start = (bar * 4 + b) * beat_frames;
+            let note_frames = (beat_frames as f64 * 0.72) as usize;
+            for i in 0..note_frames {
+                if start + i >= frames {
+                    break;
+                }
+                let t = i as f64 / sr as f64;
+                let attack = (i as f32 / (0.008 * sr as f32)).min(1.0);
+                let decay = 0.16 + 0.84 * (-3.0 * i as f64 / note_frames as f64).exp() as f32;
+                let release = ((note_frames - i) as f32 / (0.03 * sr as f32)).min(1.0);
+                let fundamental = (2.0 * std::f64::consts::PI * *freq as f64 * t).sin() as f32;
+                let harmonic = (2.0 * std::f64::consts::PI * *freq as f64 * 2.0 * t).sin() as f32;
+                bass[start + i] += (fundamental * 0.5 + harmonic * 0.12) * attack * decay * release;
             }
         }
     }
@@ -93,18 +112,21 @@ pub fn demo_project() -> Project {
     bass_track.gain_db = -6.0;
     project.add_track(bass_track);
 
-    // Hats: short filtered-feeling noise bursts on offbeats.
+    // Hats: short high-passed noise bursts, louder on offbeats.
     let mut hats = vec![0.0f32; frames];
-    let burst = white_noise(sr, 0.05, 0.35, 12345);
+    let burst = white_noise(sr, 0.045, 0.4, 12345);
     for step in 0..(bars * 8) {
-        if step % 2 == 1 {
-            let start = step * eighth;
-            for (i, s) in burst.iter().enumerate() {
-                if start + i < frames {
-                    let env = 1.0 - i as f32 / burst.len() as f32;
-                    hats[start + i] += s * env;
-                }
+        let start = step * eighth;
+        let vel = if step % 2 == 1 { 1.0 } else { 0.45 };
+        let mut prev = 0.0f32;
+        for (i, s) in burst.iter().enumerate() {
+            if start + i >= frames {
+                break;
             }
+            let hp = s - prev * 0.72;
+            prev = *s;
+            let env = (-4.5 * i as f64 / burst.len() as f64).exp() as f32;
+            hats[start + i] += hp * env * vel;
         }
     }
     let mut hat_track = Track::new(0, "Hats", vec![hats], sr);

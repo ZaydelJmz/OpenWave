@@ -9,6 +9,7 @@ pub mod generate;
 pub mod io;
 pub mod mix;
 pub mod model;
+pub mod peaks;
 pub mod project;
 
 pub use effects::{apply_effect, Effect};

@@ -13,6 +13,7 @@ use ruaudacity_core::io::{
 };
 use ruaudacity_core::mix::{mixdown, stats};
 use ruaudacity_core::model::{Marker, Project, Track};
+use ruaudacity_core::peaks::{column_peak, compute_peaks, PeakBucket, PEAK_BUCKET};
 use ruaudacity_core::{demo_project, edit, load_project, save_project};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -203,7 +204,7 @@ enum Dialog {
     Info(String, String),
 }
 
-type PeakCache = HashMap<u64, (u64, Vec<Vec<(f32, f32)>>)>;
+type PeakCache = HashMap<u64, (u64, Vec<Vec<PeakBucket>>)>;
 
 struct RuAudacityApp {
     project: Project,
@@ -227,7 +228,6 @@ struct RuAudacityApp {
     track_versions: HashMap<u64, u64>,
     meter_l: f32,
     meter_r: f32,
-    marker_label: String,
 }
 
 impl Default for RuAudacityApp {
@@ -254,7 +254,6 @@ impl Default for RuAudacityApp {
             track_versions: HashMap::new(),
             meter_l: 0.0,
             meter_r: 0.0,
-            marker_label: String::new(),
         }
     }
 }
@@ -1091,6 +1090,7 @@ impl RuAudacityApp {
             ctrl_e,
             home,
             end,
+            ctrl_b,
         ) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
@@ -1106,6 +1106,7 @@ impl RuAudacityApp {
                 i.modifiers.ctrl && i.key_pressed(egui::Key::E),
                 i.key_pressed(egui::Key::Home),
                 i.key_pressed(egui::Key::End),
+                i.modifiers.ctrl && i.key_pressed(egui::Key::B),
             )
         });
         if ctrl_z {
@@ -1137,6 +1138,19 @@ impl RuAudacityApp {
         }
         if ctrl_e {
             self.open_file_dialog(FileMode::ExportMix);
+        }
+        if ctrl_b {
+            self.snapshot();
+            let label = format!("Label {}", self.project.markers.len() + 1);
+            self.project.markers.push(Marker {
+                time_sec: self.playhead_frame / self.project.sample_rate as f64,
+                label,
+            });
+            self.project
+                .markers
+                .sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap());
+            self.dirty = true;
+            self.status = "Label added at playhead".to_string();
         }
         if text_focused {
             return;
@@ -1295,30 +1309,30 @@ impl RuAudacityApp {
                     ui.checkbox(&mut self.show_markers, "Show Markers");
                 });
                 ui.menu_button("Transport", |ui| {
-                    if ui.button("Play").clicked() {
+                    if ui.button("Play (Space)").clicked() {
                         self.play();
                         ui.close_menu();
                     }
-                    if ui.button("Pause").clicked() {
+                    if ui.button("Pause (P)").clicked() {
                         self.engine.pause();
                         ui.close_menu();
                     }
-                    if ui.button("Stop").clicked() {
+                    if ui.button("Stop (Space)").clicked() {
                         self.stop();
                         ui.close_menu();
                     }
-                    if ui.button("Record").clicked() {
+                    if ui.button("Record (R)").clicked() {
                         self.toggle_record();
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.checkbox(&mut self.loop_enabled, "Loop Selection");
-                    if ui.button("Skip to Start").clicked() {
+                    ui.checkbox(&mut self.loop_enabled, "Loop Play (Shift+Space)");
+                    if ui.button("Skip to Start (Home)").clicked() {
                         self.playhead_frame = 0.0;
                         self.scroll_sec = 0.0;
                         ui.close_menu();
                     }
-                    if ui.button("Skip to End").clicked() {
+                    if ui.button("Skip to End (End)").clicked() {
                         self.playhead_frame = self.project.total_frames() as f64;
                         ui.close_menu();
                     }
@@ -1514,12 +1528,8 @@ impl RuAudacityApp {
                         self.dialog = Some(Dialog::Info("Device Info".to_string(), text));
                         ui.close_menu();
                     }
-                    if ui.button("Add Marker at Playhead").clicked() {
-                        let label = if self.marker_label.trim().is_empty() {
-                            format!("Marker {}", self.project.markers.len() + 1)
-                        } else {
-                            self.marker_label.clone()
-                        };
+                    if ui.button("Add Label at Playhead\tCtrl+B").clicked() {
+                        let label = format!("Label {}", self.project.markers.len() + 1);
                         self.snapshot();
                         self.project.markers.push(Marker {
                             time_sec: self.playhead_frame / self.project.sample_rate as f64,
@@ -1553,7 +1563,7 @@ impl RuAudacityApp {
 }
 
 fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Response {
-    let size = egui::vec2(40.0, 36.0);
+    let size = egui::vec2(44.0, 38.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
     let fill = if active {
@@ -1563,12 +1573,12 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
     } else {
         egui::Color32::from_rgb(242, 242, 242)
     };
-    painter.rect(
-        rect,
-        4.0,
-        fill,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(160, 160, 160)),
-    );
+    let border = if active {
+        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(70, 120, 190))
+    } else {
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150))
+    };
+    painter.rect(rect, 4.0, fill, border);
     let c = rect.center();
     match kind {
         "pause" => {
@@ -1662,34 +1672,212 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
     response
 }
 
+/// Audacity-style level meter: dB scale from -60 to 0, segmented
+/// green/yellow/red bar. Unlit segments stay visible in dark shades so
+/// the scale reads even at idle.
 fn meter_bar(ui: &mut egui::Ui, label: &str, level: f32) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).small());
-        let width = 170.0;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(60, 60, 60));
-        let segments = 34;
-        let lit = (level.clamp(0.0, 1.0) * segments as f32) as usize;
+        // L/R label sits in the allocated cell to the left of the bar.
+        let label_rect = ui.min_rect();
+        painter.text(
+            egui::pos2(label_rect.left() + 1.0, label_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            egui::Color32::from_rgb(70, 70, 70),
+        );
+        let width = 190.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            1.0,
+            egui::Color32::from_rgb(38, 38, 38),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 110, 110)),
+        );
+        // Level in dB mapped onto the -60..0 scale.
+        let level_db = if level > 0.000_01 {
+            20.0 * level.log10()
+        } else {
+            -90.0
+        };
+        let lit_frac = ((level_db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let segments = 48;
+        let inner = rect.shrink(1.5);
         for i in 0..segments {
-            if i >= lit {
-                break;
-            }
-            let x = rect.left() + 2.0 + i as f32 * (width - 4.0) / segments as f32;
-            let seg = egui::Rect::from_min_size(
-                egui::pos2(x, rect.top() + 2.0),
-                egui::vec2((width - 4.0) / segments as f32 - 1.0, 6.0),
-            );
-            let color = if i > segments * 9 / 10 {
-                egui::Color32::from_rgb(230, 50, 40)
-            } else if i > segments * 3 / 4 {
-                egui::Color32::from_rgb(240, 210, 40)
+            let frac = i as f32 / segments as f32;
+            let seg_db = -60.0 + frac * 60.0;
+            let lit = frac < lit_frac;
+            let color = if seg_db > -6.0 {
+                if lit {
+                    egui::Color32::from_rgb(235, 55, 45)
+                } else {
+                    egui::Color32::from_rgb(85, 32, 30)
+                }
+            } else if seg_db > -18.0 {
+                if lit {
+                    egui::Color32::from_rgb(245, 215, 45)
+                } else {
+                    egui::Color32::from_rgb(88, 80, 30)
+                }
+            } else if lit {
+                egui::Color32::from_rgb(70, 215, 90)
             } else {
-                egui::Color32::from_rgb(60, 200, 80)
+                egui::Color32::from_rgb(30, 75, 42)
             };
-            painter.rect_filled(seg, 0.0, color);
+            let x = inner.left() + frac * inner.width();
+            let w = inner.width() / segments as f32 - 1.0;
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(x, inner.top()),
+                    egui::vec2(w, inner.height()),
+                ),
+                0.0,
+                color,
+            );
         }
     });
+}
+
+/// dB tick labels aligned with the meter bars below them.
+fn meter_scale(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.allocate_exact_size(egui::vec2(10.0, 11.0), egui::Sense::hover());
+        let width = 190.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 11.0), egui::Sense::hover());
+        let painter = ui.painter();
+        for db in [-60.0f32, -45.0, -30.0, -18.0, -12.0, -6.0, 0.0] {
+            let frac = (db + 60.0) / 60.0;
+            let x = rect.left() + frac * rect.width();
+            painter.line_segment(
+                [
+                    egui::pos2(x, rect.bottom() - 3.0),
+                    egui::pos2(x, rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 120)),
+            );
+            let align = if db == -60.0 {
+                egui::Align2::LEFT_BOTTOM
+            } else if db == 0.0 {
+                egui::Align2::RIGHT_BOTTOM
+            } else {
+                egui::Align2::CENTER_BOTTOM
+            };
+            painter.text(
+                egui::pos2(x, rect.bottom() - 3.0),
+                align,
+                format!("{db:.0}"),
+                egui::FontId::proportional(8.5),
+                egui::Color32::from_rgb(90, 90, 90),
+            );
+        }
+    });
+}
+
+/// Small bordered toggle button like Audacity's Mute and Solo.
+fn track_toggle(ui: &mut egui::Ui, label: &str, active: bool, active_fill: egui::Color32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(52.0, 18.0), egui::Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        active_fill
+    } else if response.hovered() {
+        egui::Color32::from_rgb(238, 242, 250)
+    } else {
+        egui::Color32::from_rgb(246, 246, 246)
+    };
+    painter.rect(
+        rect,
+        2.0,
+        fill,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140)),
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        egui::Color32::from_rgb(35, 35, 35),
+    );
+    response.clicked()
+}
+
+/// Audacity-style track gain/pan slider: end labels, visible groove with
+/// center tick, and a rectangular handle. Returns true when changed.
+fn track_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    left: &str,
+    right: &str,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.allocate_exact_size(egui::vec2(9.0, 16.0), egui::Sense::hover());
+        let left_rect = ui.min_rect();
+        ui.painter().text(
+            egui::pos2(left_rect.left(), left_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            left,
+            egui::FontId::proportional(10.0),
+            egui::Color32::from_rgb(70, 70, 70),
+        );
+        let width = 118.0;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::click_and_drag());
+        let (min, max) = (*range.start(), *range.end());
+        if response.dragged() || response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                *value = min + frac * (max - min);
+                changed = true;
+            }
+        }
+        let painter = ui.painter();
+        let groove = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 4.0));
+        painter.rect(
+            groove,
+            2.0,
+            egui::Color32::from_rgb(205, 205, 205),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)),
+        );
+        // Center tick.
+        let center_x = rect.center().x;
+        painter.line_segment(
+            [
+                egui::pos2(center_x, rect.center().y - 5.0),
+                egui::pos2(center_x, rect.center().y + 5.0),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 130, 130)),
+        );
+        let frac = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+        let handle_x = rect.left() + frac * rect.width();
+        let handle = egui::Rect::from_center_size(
+            egui::pos2(handle_x, rect.center().y),
+            egui::vec2(9.0, 14.0),
+        );
+        let handle_fill = if response.hovered() || response.dragged() {
+            egui::Color32::from_rgb(215, 228, 248)
+        } else {
+            egui::Color32::from_rgb(240, 240, 240)
+        };
+        painter.rect(
+            handle,
+            2.0,
+            handle_fill,
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 110, 110)),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(handle_x, handle.top() + 2.0),
+                egui::pos2(handle_x, handle.bottom() - 2.0),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)),
+        );
+        ui.label(egui::RichText::new(right).size(10.0));
+    });
+    changed
 }
 
 impl RuAudacityApp {
@@ -1763,6 +1951,7 @@ impl RuAudacityApp {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
+                    meter_scale(ui);
                     meter_bar(ui, "L", self.meter_l);
                     meter_bar(ui, "R", self.meter_r);
                 });
@@ -1834,33 +2023,17 @@ impl RuAudacityApp {
 }
 
 impl RuAudacityApp {
-    fn channel_peaks(&mut self, track: &Track) -> Vec<Vec<(f32, f32)>> {
+    fn channel_peaks(&mut self, track: &Track) -> Vec<Vec<PeakBucket>> {
         let version = *self.track_versions.get(&track.id).unwrap_or(&0);
         if let Some((cached_version, peaks)) = self.peak_cache.get(&track.id) {
             if *cached_version == version {
                 return peaks.clone();
             }
         }
-        let bucket = 256usize;
-        let peaks: Vec<Vec<(f32, f32)>> = track
+        let peaks: Vec<Vec<PeakBucket>> = track
             .channels
             .iter()
-            .map(|ch| {
-                let mut out = Vec::with_capacity(ch.len().div_ceil(bucket));
-                let mut start = 0;
-                while start < ch.len() {
-                    let end = (start + bucket).min(ch.len());
-                    let mut lo = f32::MAX;
-                    let mut hi = f32::MIN;
-                    for &s in &ch[start..end] {
-                        lo = lo.min(s);
-                        hi = hi.max(s);
-                    }
-                    out.push((lo, hi));
-                    start = end;
-                }
-                out
-            })
+            .map(|ch| compute_peaks(ch, PEAK_BUCKET))
             .collect();
         self.peak_cache.insert(track.id, (version, peaks.clone()));
         peaks
@@ -1930,59 +2103,96 @@ impl RuAudacityApp {
                 }
             });
 
-            // Markers row.
-            if self.show_markers {
+            // Label track row, Audacity style: thin track with flag labels,
+            // shown only when labels exist. Adding is in the Tools menu
+            // (Add Label at Playhead, Ctrl+B).
+            if self.show_markers && !self.project.markers.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.allocate_exact_size(egui::vec2(header_width, 18.0), egui::Sense::hover());
+                    let (panel, _) = ui
+                        .allocate_exact_size(egui::vec2(header_width, 20.0), egui::Sense::hover());
+                    let painter = ui.painter_at(panel);
+                    painter.rect(
+                        panel,
+                        0.0,
+                        egui::Color32::from_rgb(228, 228, 228),
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 170, 170)),
+                    );
+                    painter.text(
+                        egui::pos2(panel.left() + 6.0, panel.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Labels",
+                        egui::FontId::proportional(11.0),
+                        egui::Color32::from_rgb(60, 60, 60),
+                    );
                     let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(wave_width, 18.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(wave_width, 20.0), egui::Sense::hover());
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(245, 240, 220));
+                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(252, 252, 250));
+                    painter.rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 190, 190)),
+                    );
                     let markers = self.project.markers.clone();
+                    let mut jump_to: Option<f64> = None;
                     for marker in &markers {
                         let x = rect.left()
                             + ((marker.time_sec - self.scroll_sec as f64) * self.px_per_sec as f64)
                                 as f32;
-                        if x >= rect.left() && x <= rect.right() {
-                            painter.line_segment(
-                                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(180, 140, 40)),
-                            );
-                            painter.text(
-                                egui::pos2(x + 3.0, rect.top() + 2.0),
-                                egui::Align2::LEFT_TOP,
-                                &marker.label,
-                                egui::FontId::proportional(10.0),
-                                egui::Color32::from_rgb(100, 80, 20),
-                            );
+                        if x < rect.left() - 80.0 || x > rect.right() {
+                            continue;
+                        }
+                        painter.line_segment(
+                            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 120, 40)),
+                        );
+                        // Flag: small triangle plus bordered label tag.
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(x, rect.top() + 2.0),
+                                egui::pos2(x + 7.0, rect.top() + 6.0),
+                                egui::pos2(x, rect.top() + 10.0),
+                            ],
+                            egui::Color32::from_rgb(200, 160, 60),
+                            egui::Stroke::NONE,
+                        ));
+                        let tag_width = 14.0 + marker.label.len() as f32 * 6.0;
+                        let tag = egui::Rect::from_min_size(
+                            egui::pos2(x + 8.0, rect.top() + 2.0),
+                            egui::vec2(tag_width, 15.0),
+                        );
+                        painter.rect(
+                            tag,
+                            2.0,
+                            egui::Color32::from_rgb(250, 243, 214),
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(180, 150, 80)),
+                        );
+                        painter.text(
+                            egui::pos2(tag.left() + 5.0, tag.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &marker.label,
+                            egui::FontId::proportional(10.5),
+                            egui::Color32::from_rgb(90, 70, 20),
+                        );
+                        let hit = egui::Rect::from_min_max(
+                            egui::pos2(x, rect.top()),
+                            egui::pos2(tag.right(), rect.bottom()),
+                        );
+                        if ui
+                            .interact(
+                                hit,
+                                ui.id().with(("label", marker.time_sec.to_bits())),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_text("Jump to label")
+                            .clicked()
+                        {
+                            jump_to = Some(marker.time_sec);
                         }
                     }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Marker label:");
-                    ui.text_edit_singleline(&mut self.marker_label);
-                    if ui.button("Add Marker").clicked() {
-                        let label = if self.marker_label.trim().is_empty() {
-                            format!("Marker {}", self.project.markers.len() + 1)
-                        } else {
-                            self.marker_label.clone()
-                        };
-                        self.snapshot();
-                        self.project.markers.push(Marker {
-                            time_sec: self.playhead_frame / sr,
-                            label,
-                        });
-                        self.project
-                            .markers
-                            .sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap());
-                        self.dirty = true;
-                    }
-                    let markers = self.project.markers.clone();
-                    for marker in &markers {
-                        if ui.small_button(&marker.label).clicked() {
-                            self.playhead_frame = marker.time_sec * sr;
-                            self.scroll_sec = (marker.time_sec as f32 - 1.0).max(0.0);
-                        }
+                    if let Some(t) = jump_to {
+                        self.playhead_frame = t * sr;
+                        self.scroll_sec = (t as f32 - 1.0).max(0.0);
                     }
                 });
             }
@@ -2068,7 +2278,29 @@ impl RuAudacityApp {
             );
             header_ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&track.name).strong().size(13.0));
-                if ui.small_button("X").on_hover_text("Delete track").clicked() {
+                let spacer = (header_width - 40.0 - track.name.len() as f32 * 7.5).max(4.0);
+                ui.add_space(spacer);
+                let (x_rect, x_resp) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                let painter = ui.painter();
+                painter.rect(
+                    x_rect,
+                    2.0,
+                    if x_resp.hovered() {
+                        egui::Color32::from_rgb(245, 220, 220)
+                    } else {
+                        egui::Color32::from_rgb(246, 246, 246)
+                    },
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140)),
+                );
+                painter.text(
+                    x_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "x",
+                    egui::FontId::proportional(11.0),
+                    egui::Color32::from_rgb(60, 60, 60),
+                );
+                if x_resp.on_hover_text("Delete track").clicked() {
                     self.snapshot();
                     self.project.remove_track(track_id);
                     if self.selected_track == Some(track_id) {
@@ -2087,49 +2319,43 @@ impl RuAudacityApp {
                 .color(egui::Color32::from_rgb(90, 90, 90)),
             );
             header_ui.horizontal(|ui| {
-                let mut mute = track.mute;
-                if ui.toggle_value(&mut mute, "Mute").changed() {
+                if track_toggle(
+                    ui,
+                    "Mute",
+                    track.mute,
+                    egui::Color32::from_rgb(250, 205, 90),
+                ) {
                     if let Some(t) = self.project.track_mut(track_id) {
-                        t.mute = mute;
+                        t.mute = !t.mute;
                     }
                     self.dirty = true;
                 }
-                let mut solo = track.solo;
-                if ui.toggle_value(&mut solo, "Solo").changed() {
+                if track_toggle(
+                    ui,
+                    "Solo",
+                    track.solo,
+                    egui::Color32::from_rgb(150, 220, 150),
+                ) {
                     if let Some(t) = self.project.track_mut(track_id) {
-                        t.solo = solo;
+                        t.solo = !t.solo;
                     }
                     self.dirty = true;
                 }
             });
-            header_ui.horizontal(|ui| {
-                ui.label("-");
-                let mut gain = track.gain_db;
-                if ui
-                    .add(egui::Slider::new(&mut gain, -36.0..=36.0).show_value(false))
-                    .changed()
-                {
-                    if let Some(t) = self.project.track_mut(track_id) {
-                        t.gain_db = gain;
-                    }
-                    self.dirty = true;
+            let mut gain = track.gain_db;
+            if track_slider(&mut header_ui, &mut gain, -36.0..=36.0, "-", "+") {
+                if let Some(t) = self.project.track_mut(track_id) {
+                    t.gain_db = gain;
                 }
-                ui.label("+");
-            });
-            header_ui.horizontal(|ui| {
-                ui.label("L");
-                let mut pan = track.pan;
-                if ui
-                    .add(egui::Slider::new(&mut pan, -1.0..=1.0).show_value(false))
-                    .changed()
-                {
-                    if let Some(t) = self.project.track_mut(track_id) {
-                        t.pan = pan;
-                    }
-                    self.dirty = true;
+                self.dirty = true;
+            }
+            let mut pan = track.pan;
+            if track_slider(&mut header_ui, &mut pan, -1.0..=1.0, "L", "R") {
+                if let Some(t) = self.project.track_mut(track_id) {
+                    t.pan = pan;
                 }
-                ui.label("R");
-            });
+                self.dirty = true;
+            }
 
             // Waveform.
             let (rect, response) = ui.allocate_exact_size(
@@ -2166,18 +2392,10 @@ impl RuAudacityApp {
             }
 
             let peaks = self.channel_peaks(&track);
-            let bucket = 256.0f64;
             let lane_height = rect.height() / channels as f32;
             for (ch, channel_peaks) in peaks.iter().enumerate() {
                 let lane_top = rect.top() + lane_height * ch as f32;
                 let center_y = lane_top + lane_height / 2.0;
-                painter.line_segment(
-                    [
-                        egui::pos2(rect.left(), center_y),
-                        egui::pos2(rect.right(), center_y),
-                    ],
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(200, 210, 225)),
-                );
                 if ch > 0 {
                     painter.line_segment(
                         [
@@ -2187,37 +2405,66 @@ impl RuAudacityApp {
                         egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 190, 190)),
                     );
                 }
-                let amp = lane_height / 2.0 - 3.0;
-                let wave_color = egui::Color32::from_rgb(45, 80, 160);
-                let fill_color = egui::Color32::from_rgb(130, 165, 220);
+                let amp = lane_height / 2.0 - 4.0;
+                // Amplitude scale at the left edge, like Audacity.
+                for (value, text) in [
+                    (1.0f32, "1.0"),
+                    (0.5, "0.5"),
+                    (0.0, "0"),
+                    (-0.5, "-0.5"),
+                    (-1.0, "-1.0"),
+                ] {
+                    let y = center_y - value * amp;
+                    painter.line_segment(
+                        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                        egui::Stroke::new(
+                            1.0_f32,
+                            if value == 0.0 {
+                                egui::Color32::from_rgb(185, 195, 212)
+                            } else {
+                                egui::Color32::from_rgb(228, 232, 240)
+                            },
+                        ),
+                    );
+                    painter.text(
+                        egui::pos2(rect.left() + 3.0, y),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(8.5),
+                        egui::Color32::from_rgb(140, 150, 165),
+                    );
+                }
+                // One vertical line per pixel column: light blue peak
+                // span with a darker blue RMS span inside, Audacity style.
+                let peak_color = egui::Color32::from_rgb(150, 180, 228);
+                let rms_color = egui::Color32::from_rgb(55, 95, 175);
                 let mut x = rect.left();
                 while x < rect.right() {
                     let frame_start = frame_at_x(x) - track.offset_frames as f64;
                     let frame_end = frame_at_x(x + 1.0) - track.offset_frames as f64;
-                    if frame_end >= 0.0 && frame_start < track.frames() as f64 {
-                        let bucket_start = (frame_start.max(0.0) / bucket).floor() as usize;
-                        let bucket_end = ((frame_end.max(0.0) / bucket).ceil() as usize)
-                            .min(channel_peaks.len());
-                        let mut lo = 0.0f32;
-                        let mut hi = 0.0f32;
-                        for idx in bucket_start
-                            ..bucket_end
-                                .max(bucket_start + 1)
-                                .min(channel_peaks.len().max(1))
-                        {
-                            if let Some((b_lo, b_hi)) = channel_peaks.get(idx) {
-                                lo = lo.min(*b_lo);
-                                hi = hi.max(*b_hi);
-                            }
-                        }
-                        let y1 = center_y - hi.clamp(-1.0, 1.0) * amp;
-                        let y2 = center_y - lo.clamp(-1.0, 1.0) * amp;
+                    if let Some(col) = column_peak(
+                        channel_peaks,
+                        PEAK_BUCKET,
+                        frame_start,
+                        frame_end,
+                        track.frames(),
+                    ) {
+                        let y_top = center_y - col.max.clamp(-1.0, 1.0) * amp;
+                        let y_bottom = center_y - col.min.clamp(-1.0, 1.0) * amp;
                         painter.line_segment(
-                            [egui::pos2(x, y1), egui::pos2(x, y2.max(y1 + 1.0))],
-                            egui::Stroke::new(1.0_f32, fill_color),
+                            [
+                                egui::pos2(x, y_top),
+                                egui::pos2(x, y_bottom.max(y_top + 1.0)),
+                            ],
+                            egui::Stroke::new(1.0_f32, peak_color),
                         );
-                        painter.circle_filled(egui::pos2(x, y1), 0.7, wave_color);
-                        painter.circle_filled(egui::pos2(x, y2), 0.7, wave_color);
+                        let rms = col.rms.clamp(0.0, 1.0) * amp;
+                        if rms > 0.5 {
+                            painter.line_segment(
+                                [egui::pos2(x, center_y - rms), egui::pos2(x, center_y + rms)],
+                                egui::Stroke::new(1.0_f32, rms_color),
+                            );
+                        }
                     }
                     x += 1.0;
                 }
@@ -2311,6 +2558,7 @@ impl RuAudacityApp {
                             ("Ctrl+O", "Open audio"),
                             ("Ctrl+E", "Export audio"),
                             ("Home / End", "Skip to start / end"),
+                            ("Ctrl+B", "Add label at playhead"),
                         ] {
                             ui.horizontal(|ui| {
                                 ui.monospace(key);
