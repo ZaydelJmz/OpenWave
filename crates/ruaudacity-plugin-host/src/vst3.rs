@@ -417,13 +417,13 @@ impl Instance {
         // SAFETY: COM calls on a live component; BusInfo is plain data.
         unsafe {
             let read = |dir: BusDirection| {
-                let count = self.component.getBusCount(MediaTypes_::kAudio as i32, dir);
+                let count = self.component.getBusCount(MediaTypes_::kAudio as _, dir);
                 let mut buses = Vec::new();
                 for i in 0..count {
                     let mut info: BusInfo = std::mem::zeroed();
                     if self
                         .component
-                        .getBusInfo(MediaTypes_::kAudio as i32, dir, i, &mut info)
+                        .getBusInfo(MediaTypes_::kAudio as _, dir, i, &mut info)
                         == kResultOk
                     {
                         buses.push(info.channelCount.max(0) as usize);
@@ -431,8 +431,8 @@ impl Instance {
                 }
                 buses
             };
-            let ins = read(BusDirections_::kInput as i32);
-            let outs = read(BusDirections_::kOutput as i32);
+            let ins = read(BusDirections_::kInput as _);
+            let outs = read(BusDirections_::kOutput as _);
             (
                 ins.first().copied().unwrap_or(0),
                 outs.first().copied().unwrap_or(0),
@@ -566,23 +566,23 @@ pub fn process(
             );
             for i in 0..in_buses.len() {
                 component.activateBus(
-                    MediaTypes_::kAudio as i32,
-                    BusDirections_::kInput as i32,
+                    MediaTypes_::kAudio as _,
+                    BusDirections_::kInput as _,
                     i as int32,
                     1,
                 );
             }
             for i in 0..out_buses.len() {
                 component.activateBus(
-                    MediaTypes_::kAudio as i32,
-                    BusDirections_::kOutput as i32,
+                    MediaTypes_::kAudio as _,
+                    BusDirections_::kOutput as _,
                     i as int32,
                     1,
                 );
             }
             let mut setup = ProcessSetup {
-                processMode: ProcessModes_::kOffline as i32,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+                processMode: ProcessModes_::kOffline as _,
+                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as _,
                 maxSamplesPerBlock: BLOCK as int32,
                 sampleRate: sample_rate as f64,
             };
@@ -675,8 +675,8 @@ pub fn process(
                     })
                     .collect();
                 let mut data = ProcessData {
-                    processMode: ProcessModes_::kOffline as i32,
-                    symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+                    processMode: ProcessModes_::kOffline as _,
+                    symbolicSampleSize: SymbolicSampleSizes_::kSample32 as _,
                     numSamples: block as int32,
                     numInputs: inputs.len() as int32,
                     numOutputs: outputs.len() as int32,
