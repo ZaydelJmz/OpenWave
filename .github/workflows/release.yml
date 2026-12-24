@@ -1,0 +1,63 @@
+name: Release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to upload assets to
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ALSA development files
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          mkdir -p pkg/ruAudacity-1.0.0-linux-x86_64/docs pkg/ruAudacity-1.0.0-linux-x86_64/assets pkg/ruAudacity-1.0.0-linux-x86_64/plugins
+          cp target/release/ruaudacity README.md README.id.md CHANGELOG.md LICENSE CONTRIBUTING.md pkg/ruAudacity-1.0.0-linux-x86_64/
+          cp docs/PARITY.md docs/BENCHMARKS.md docs/RELEASE_NOTES.md docs/screenshot.png docs/screenshot-spectrogram.png pkg/ruAudacity-1.0.0-linux-x86_64/docs/
+          cp assets/logo.png assets/logo-256.png assets/icon.ico pkg/ruAudacity-1.0.0-linux-x86_64/assets/
+          cp plugins/*.ny pkg/ruAudacity-1.0.0-linux-x86_64/plugins/
+          tar czf ruAudacity-1.0.0-linux-x86_64.tar.gz -C pkg ruAudacity-1.0.0-linux-x86_64
+          git archive --format=zip --prefix=ruAudacity-1.0.0/ -o ruAudacity-1.0.0-source.zip HEAD
+      - name: Upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag || github.ref_name }}" ruAudacity-1.0.0-linux-x86_64.tar.gz ruAudacity-1.0.0-source.zip --clobber
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/ruAudacity-1.0.0-windows-x86_64/docs, pkg/ruAudacity-1.0.0-windows-x86_64/assets, pkg/ruAudacity-1.0.0-windows-x86_64/plugins | Out-Null
+          Copy-Item target/release/ruaudacity.exe, README.md, README.id.md, LICENSE pkg/ruAudacity-1.0.0-windows-x86_64/
+          Copy-Item docs/PARITY.md pkg/ruAudacity-1.0.0-windows-x86_64/docs/
+          Copy-Item assets/logo.png, assets/logo-256.png, assets/icon.ico pkg/ruAudacity-1.0.0-windows-x86_64/assets/
+          Copy-Item plugins/*.ny pkg/ruAudacity-1.0.0-windows-x86_64/plugins/
+          Compress-Archive -Path pkg/ruAudacity-1.0.0-windows-x86_64 -DestinationPath ruAudacity-1.0.0-windows-x86_64.zip
+      - name: Upload asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag || github.ref_name }}" ruAudacity-1.0.0-windows-x86_64.zip --clobber
