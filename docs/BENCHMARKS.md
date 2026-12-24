@@ -20,7 +20,7 @@ margin.
 
 **The ruAudacity 1.0.0 Linux x86_64 download is about 9.8 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,511,380 bytes against 73,726,456 bytes; 7,511,380 / 73,726,456 =
+(7,514,609 bytes against 73,726,456 bytes; 7,514,609 / 73,726,456 =
 10.2% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
@@ -37,9 +37,9 @@ Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
-| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,450,696 | 16.45 | 15.69 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,511,380 | 7.51 | 7.16 |
-| Source archive `ruAudacity-1.0.0-source.zip` | 562,595 | 0.56 | 0.53 |
+| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,454,152 | 16.45 | 15.69 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,514,609 | 7.51 | 7.16 |
+| Source archive `ruAudacity-1.0.0-source.zip` | 564,070 | 0.56 | 0.53 |
 
 The release profile is defined in the workspace `Cargo.toml`:
 `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`.
@@ -105,9 +105,9 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,511,380 B | 73,726,456 B | 73,726,456 / 7,511,380 = 9.82 | **9.8x smaller download** |
-| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,450,696 B | 73,726,456 B | 73,726,456 / 16,450,696 = 4.48 | 4.5x smaller executable |
-| Source archive: zip vs tar.xz (see caveat) | 562,595 B | 190,743,760 B | 190,743,760 / 562,595 = 339.04 | 339x smaller source archive |
+| Linux x86_64 download: tar.gz vs AppImage | 7,514,609 B | 73,726,456 B | 73,726,456 / 7,514,609 = 9.82 | **9.8x smaller download** |
+| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,454,152 B | 73,726,456 B | 73,726,456 / 16,454,152 = 4.48 | 4.5x smaller executable |
+| Source archive: zip vs tar.xz (see caveat) | 564,070 B | 190,743,760 B | 190,743,760 / 564,070 = 338.16 | 338x smaller source archive |
 
 Caveats, stated plainly:
 
@@ -167,18 +167,33 @@ Results, medians in bold:
 | --- | --- | --- | --- |
 | Startup to main window, 3 runs | 0.76, 0.43, 0.38 s, median **0.43 s** | 3.34, 2.28, 4.10 s, median **3.34 s** | **about 7.7x faster** (3.34 / 0.43) |
 | Idle editor RAM, RSS median (peak) | **121,664 KiB, 119 MiB** (same peak) | **337,086 KiB, 329 MiB** (peak 357,912 KiB) | **about 2.8x less RAM** |
-| Idle editor CPU, mean of 30 s (median) | 51.1% of one core (49.9%) | 4.3% of one core (0.0%) | **ruAudacity uses far more idle CPU** |
+| Idle editor CPU, mean of 30 s (median) | **0.00% of one core (0.00%)** after the repaint fix below; 51.1% (49.9%) before it | 4.3% of one core (0.0%) | **both near zero** |
 | Loaded 3 min file RAM, RSS median (peak) | **186,312 KiB, 182 MiB** (same peak) | **438,348 KiB, 428 MiB** (peak 441,540 KiB) | **about 2.4x less RAM** |
-| Loaded CPU, mean of 30 s (median) | 53.6% of one core (55.8%) | 4.0% of one core (0.0%) | **ruAudacity uses far more CPU** |
+| Loaded CPU, mean of 30 s (median) | **0.00% of one core (0.00%)** after the repaint fix below; 53.6% (55.8%) before it | 4.0% of one core (0.0%) | **both near zero** |
 
-The honest summary: ruAudacity starts about 7.7 times faster and
-uses roughly 2.4 to 2.8 times less RAM, but its egui interface
-repaints continuously and burns about half a CPU core even when idle,
-where Audacity sits near zero. On a laptop that idle CPU costs
-battery. Fixing the repaint loop is a known 1.0.0 issue and a good
-first pull request. These numbers are from a shared VM with software
+The honest summary: ruAudacity starts about 7.7 times faster, uses
+roughly 2.4 to 2.8 times less RAM, and now idles at the same near-zero
+CPU as Audacity. These numbers are from a shared VM with software
 rendering, so treat the ratios as indicative, not laboratory-grade;
-the RAM gap and the idle-CPU gap are both far larger than the noise.
+the RAM gap is far larger than the noise.
+
+CPU optimization pass, re-measured 2026-12-24 with the identical
+method (Xvfb 1280x800, process-tree `/proc` sampling every 0.5 s for
+30 s, fresh HOME, regenerated 180 s test WAV of the same spec and
+byte size). The first measurement above caught ruAudacity burning
+51.1% of one core idle and 53.6% loaded. Profiling found the cause
+was not DSP: the window title was sent to the window system on every
+frame, which generated events that scheduled another frame, a
+self-sustaining repaint loop, and transport/meter repaints were
+unconditional. The fix sends the title only when it changes, repaints
+on demand from input, schedules transport and meter updates at 30 fps
+only while playing, recording, or decaying, and wakes once for the
+autosave deadline. Waveform peaks are now shared through a reference
+count instead of deep-cloned per track per frame. After the fix:
+idle editor CPU mean 0.00% (median 0.00%), RSS median 128,460 KiB
+(125 MiB); loaded 180 s file CPU mean 0.00% (median 0.00%), RSS
+median 190,304 KiB (186 MiB). Audacity's idle and loaded rows were
+not re-run; its earlier 4.3% and 4.0% means with 0.0% medians stand.
 
 Rows attempted and not claimed:
 
@@ -191,11 +206,16 @@ Rows attempted and not claimed:
 - Processing: no comparable Audacity automation was available (no
   script pipe in this build, GUI macro clicking not reliable), so
   only ruAudacity was measured, non-comparatively. Headless
-  `ruaudacity convert` of the 180 s test WAV to MP3 took 62.6, 45.0,
-  and 46.4 s (median 46.4 s, about 3.9x realtime), peak RSS about
-  103,400 KiB, output 4,320,234 bytes. The pure-Rust MP3 encoder is
-  slow; that is a known 1.0.0 weakness, reported without an Audacity
-  number beside it.
+  `ruaudacity convert` of the 180 s test WAV to MP3 originally took
+  62.6, 45.0, and 46.4 s (median 46.4 s, about 3.9x realtime) because
+  the LAME encoder was set to quality 0, its slowest setting, and the
+  whole file was converted to i16 planes up front. The CPU pass moved
+  it to LAME quality 2, the speed/quality point Audacity uses by
+  default, and converts per chunk into reused buffers. Re-measured:
+  14.4, 19.4, and 23.2 s (median 19.4 s, about 9.3x realtime, about
+  2.4x faster), peak child RSS about 72,200 KiB, output the same
+  4,320,234 bytes. Shared-VM variance is visible in the spread, and
+  there is still no Audacity number beside it.
 
 ## Reproduce it
 

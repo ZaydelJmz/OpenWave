@@ -2,6 +2,7 @@ mod audio_engine;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use audio_engine::AudioEngine;
 use ruaudacity_core::advanced::{Macro, Preferences, RecentFiles, Theme};
@@ -601,7 +602,7 @@ struct PluginEffectDialog {
     values: Vec<f64>,
 }
 
-type PeakCache = HashMap<u64, (u64, Vec<Vec<PeakBucket>>)>;
+type PeakCache = HashMap<u64, (u64, Rc<Vec<Vec<PeakBucket>>>)>;
 
 struct RuAudacityApp {
     project: Project,
@@ -662,6 +663,7 @@ struct RuAudacityApp {
     overdub: bool,
     host_plugins: Vec<ruaudacity_plugin_host::PluginInfo>,
     host_scanned: bool,
+    last_title: String,
 }
 
 impl Default for RuAudacityApp {
@@ -732,6 +734,7 @@ impl Default for RuAudacityApp {
             overdub: true,
             host_plugins: Vec::new(),
             host_scanned: false,
+            last_title: String::new(),
         }
     }
 }
@@ -2595,15 +2598,22 @@ impl eframe::App for RuAudacityApp {
             self.autosave_last = std::time::Instant::now();
         }
         self.handle_shortcuts(ctx);
+        // Repaint on demand only. egui already repaints on input, so an
+        // idle editor must schedule nothing; timed repaints exist solely
+        // for transport progress, meter decay, and the autosave deadline.
+        // Unconditional request_repaint here previously kept the whole
+        // interface redrawing at full rate and burned about half a CPU
+        // core while idle (see docs/BENCHMARKS.md).
+        const TRANSPORT_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
         if self.engine.is_playing() {
             self.playhead_frame = self.engine.position_frames();
-            ctx.request_repaint();
+            ctx.request_repaint_after(TRANSPORT_FRAME);
         }
         if self.engine.take_finished() {
             self.status = "Playback finished".to_string();
         }
         if self.engine.is_recording() {
-            ctx.request_repaint();
+            ctx.request_repaint_after(TRANSPORT_FRAME);
         }
         let (level_l, level_r) = if self.engine.is_recording() {
             let level = self.engine.recording_level();
@@ -2613,16 +2623,37 @@ impl eframe::App for RuAudacityApp {
         };
         self.meter_l = (self.meter_l * 0.85).max(level_l);
         self.meter_r = (self.meter_r * 0.85).max(level_r);
-        if self.meter_l > 0.001 || self.meter_r > 0.001 {
-            ctx.request_repaint();
+        if (self.meter_l > 0.001 || self.meter_r > 0.001)
+            && !self.engine.is_playing()
+            && !self.engine.is_recording()
+        {
+            // Meter fall-off after transport stops: animate the decay,
+            // then snap to zero so the interface can go fully idle.
+            ctx.request_repaint_after(TRANSPORT_FRAME);
+            if self.meter_l <= 0.002 && self.meter_r <= 0.002 {
+                self.meter_l = 0.0;
+                self.meter_r = 0.0;
+            }
+        }
+        if self.prefs.autosave_minutes > 0 && self.dirty {
+            let interval = std::time::Duration::from_secs(self.prefs.autosave_minutes as u64 * 60);
+            if let Some(remaining) = interval.checked_sub(self.autosave_last.elapsed()) {
+                ctx.request_repaint_after(remaining.max(std::time::Duration::from_secs(1)));
+            }
         }
 
+        // Only touch the window title when it actually changes. Sending a
+        // title command every frame generates window-system events that
+        // schedule yet another frame, a self-sustaining repaint loop.
         let title = format!(
             "ruAudacity - {}{}",
             self.project.name,
             if self.dirty { " *" } else { "" }
         );
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
 
         self.menu_bar(ctx);
         self.home_project_tabs(ctx);
@@ -4389,19 +4420,25 @@ impl RuAudacityApp {
 }
 
 impl RuAudacityApp {
-    fn channel_peaks(&mut self, track: &Track) -> Vec<Vec<PeakBucket>> {
+    fn channel_peaks(&mut self, track: &Track) -> Rc<Vec<Vec<PeakBucket>>> {
         let version = *self.track_versions.get(&track.id).unwrap_or(&0);
         if let Some((cached_version, peaks)) = self.peak_cache.get(&track.id) {
             if *cached_version == version {
-                return peaks.clone();
+                // Rc clone: sharing the cached peaks, not copying them.
+                // This runs per track per frame; a deep clone here was a
+                // measurable per-frame allocation on long tracks.
+                return Rc::clone(peaks);
             }
         }
-        let peaks: Vec<Vec<PeakBucket>> = track
-            .channels
-            .iter()
-            .map(|ch| compute_peaks(ch, PEAK_BUCKET))
-            .collect();
-        self.peak_cache.insert(track.id, (version, peaks.clone()));
+        let peaks = Rc::new(
+            track
+                .channels
+                .iter()
+                .map(|ch| compute_peaks(ch, PEAK_BUCKET))
+                .collect::<Vec<Vec<PeakBucket>>>(),
+        );
+        self.peak_cache
+            .insert(track.id, (version, Rc::clone(&peaks)));
         peaks
     }
 
@@ -5013,7 +5050,7 @@ impl RuAudacityApp {
             }
 
             let peaks = if track.spectrogram || track.kind != TrackKind::Wave {
-                Vec::new()
+                Rc::new(Vec::new())
             } else {
                 self.channel_peaks(&track)
             };

@@ -151,8 +151,12 @@ pub fn encode_mp3_bytes(
     builder
         .set_brate(mp3_bitrate(options.mp3_bitrate_kbps))
         .map_err(|e| format!("MP3 encoder: {e}"))?;
+    // LAME quality 2 (NearBest), the same speed/quality point Audacity
+    // uses by default. Quality 0 (Best) is several times slower for a
+    // difference that is inaudible at constant bitrate; it made MP3
+    // export roughly 4x realtime instead of far faster.
     builder
-        .set_quality(mp3lame_encoder::Quality::Best)
+        .set_quality(mp3lame_encoder::Quality::NearBest)
         .map_err(|e| format!("MP3 encoder: {e}"))?;
     // Stereo MP3 always uses joint stereo (best quality per bit);
     // mono stays mono.
@@ -167,27 +171,27 @@ pub fn encode_mp3_bytes(
         .build()
         .map_err(|e| format!("Cannot initialise MP3 encoder: {e}"))?;
 
-    // Deinterleaved i16 planes, fed to LAME in bounded chunks.
-    let planes: Vec<Vec<i16>> = (0..channels.len())
-        .map(|ch| {
-            (0..frames)
-                .map(|i| to_i16(sample_at(channels, ch, i)))
-                .collect()
-        })
-        .collect();
+    // Convert f32 to i16 per chunk into reused buffers instead of
+    // materialising i16 planes for the whole file first.
     let mut out = metadata.to_id3v23();
     const CHUNK: usize = 16_384;
+    let mut plane_l: Vec<i16> = Vec::with_capacity(CHUNK);
+    let mut plane_r: Vec<i16> = Vec::with_capacity(CHUNK);
     let mut start = 0;
     while start < frames {
         let end = (start + CHUNK).min(frames);
+        plane_l.clear();
+        plane_l.extend((start..end).map(|i| to_i16(sample_at(channels, 0, i))));
         out.reserve(mp3lame_encoder::max_required_buffer_size(end - start));
-        let written = if planes.len() == 1 {
-            encoder.encode_to_vec(mp3lame_encoder::MonoPcm(&planes[0][start..end]), &mut out)
+        let written = if channels.len() == 1 {
+            encoder.encode_to_vec(mp3lame_encoder::MonoPcm(&plane_l), &mut out)
         } else {
+            plane_r.clear();
+            plane_r.extend((start..end).map(|i| to_i16(sample_at(channels, 1, i))));
             encoder.encode_to_vec(
                 mp3lame_encoder::DualPcm {
-                    left: &planes[0][start..end],
-                    right: &planes[1][start..end],
+                    left: &plane_l,
+                    right: &plane_r,
                 },
                 &mut out,
             )

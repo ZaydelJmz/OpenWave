@@ -26,9 +26,10 @@ Runtime was measured for both programs under identical conditions
 configuration each run). Median startup to the main window: 0.43 s
 against 3.34 s, about 7.7 times faster. RAM: 119 MiB idle and 182 MiB
 with the test file loaded, against 329 MiB and 428 MiB, roughly 2.4
-to 2.8 times less. The honest downside: ruAudacity's interface
-repaints continuously and uses about half a CPU core even when idle,
-where Audacity sits near zero. That is a known 1.0.0 issue. Every
+to 2.8 times less. Idle and loaded CPU both measure 0.00% of one core
+over 30 s after a repaint-loop fix (the first measurement caught
+51.1% idle; the cause, fix, and before/after numbers are documented).
+Every
 number, the full method, and the rows that could not be compared are
 in docs/BENCHMARKS.md.
 
