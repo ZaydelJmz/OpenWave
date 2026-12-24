@@ -166,15 +166,18 @@ Results, medians in bold:
 
 | Row | ruAudacity 1.0.0 | Audacity 4.0.2 | Ratio |
 | --- | --- | --- | --- |
-| Startup to main window, 3 runs | 0.76, 0.43, 0.38 s, median **0.43 s** | 3.34, 2.28, 4.10 s, median **3.34 s** | **about 7.7x faster** (3.34 / 0.43) |
-| Idle editor RAM, RSS median (peak) | **121,664 KiB, 119 MiB** (same peak) | **337,086 KiB, 329 MiB** (peak 357,912 KiB) | **about 2.8x less RAM** |
-| Idle editor CPU, mean of 30 s (median) | **0.00% of one core (0.00%)** after the repaint fix below; 51.1% (49.9%) before it | 4.3% of one core (0.0%) | **both near zero** |
-| Loaded 3 min file RAM, RSS median (peak) | **186,312 KiB, 182 MiB** (same peak) | **438,348 KiB, 428 MiB** (peak 441,540 KiB) | **about 2.4x less RAM** |
-| Loaded CPU, mean of 30 s (median) | **0.00% of one core (0.00%)** after the repaint fix below; 53.6% (55.8%) before it | 4.0% of one core (0.0%) | **both near zero** |
+| Startup to main window, 3 runs | 0.23, 0.17, 0.17 s, median **0.17 s** | 2.30, 1.70, 1.67 s, median **1.70 s** | **about 10x faster** (1.70 / 0.17) |
+| Idle editor RAM, RSS median (peak) | **128,268 KiB, 125 MiB** (same peak) | **382,064 KiB, 373 MiB** (peak 390,416 KiB) | **about 3.0x less RAM** |
+| Idle editor CPU, mean of 30 s (median) | **0.03% of one core (0.00%)** after the repaint fix below; 51.1% (49.9%) before it | 7.9% of one core (1.9%) | **ruAudacity near zero, Audacity low** |
+| Loaded 3 min file RAM, RSS median (peak) | **196,184 KiB, 192 MiB** (same peak) | **452,188 KiB, 442 MiB** (peak 452,192 KiB) | **about 2.3x less RAM** |
+| Loaded CPU, mean of 30 s (median) | **0.00% of one core (0.00%)** after the repaint fix below; 53.6% (55.8%) before it | 1.7% of one core (1.9%) | **ruAudacity near zero, Audacity low** |
 
-The honest summary: ruAudacity starts about 7.7 times faster, uses
-roughly 2.4 to 2.8 times less RAM, and now idles at the same near-zero
-CPU as Audacity. These numbers are from a shared VM with software
+The honest summary, re-measured 2026-12-24 on the final 1.0.0 build
+after the classic-editor UI rebuild: ruAudacity starts about 10 times
+faster, uses roughly 2.3 to 3.0 times less RAM, and idles at near-zero
+CPU. Absolute times vary with shared-VM load (Audacity startup was
+also observed at 3.34 s median and once over 10 s on this machine);
+the ratios are the indicative part. These numbers are from a shared VM with software
 rendering, so treat the ratios as indicative, not laboratory-grade;
 the RAM gap is far larger than the noise.
 
@@ -215,8 +218,11 @@ Rows attempted and not claimed:
   default, and converts per chunk into reused buffers. Re-measured:
   14.4, 19.4, and 23.2 s (median 19.4 s, about 9.3x realtime, about
   2.4x faster), peak child RSS about 72,200 KiB, output the same
-  4,320,234 bytes. Shared-VM variance is visible in the spread, and
-  there is still no Audacity number beside it.
+  4,320,234 bytes. Re-measured on the final build 2026-12-24:
+  4.0, 4.2, and 6.3 s (median 4.2 s, about 43x realtime), peak child
+  RSS about 72,400 KiB, output 4,320,234 bytes. Shared-VM load makes
+  absolute times swing widely between sessions; there is still no
+  Audacity number beside it.
 
 ## Reproduce it
 

@@ -25,10 +25,10 @@ is 16.56 MB.
 
 Runtime was measured for both programs under identical conditions
 (same VM, same virtual display, same 3-minute test file, fresh
-configuration each run). Median startup to the main window: 0.43 s
-against 3.34 s, about 7.7 times faster. RAM: 119 MiB idle and 182 MiB
-with the test file loaded, against 329 MiB and 428 MiB, roughly 2.4
-to 2.8 times less. Idle and loaded CPU both measure 0.00% of one core
+configuration each run). Median startup to the main window: 0.17 s
+against 1.70 s, about 10 times faster. RAM: 125 MiB idle and 192 MiB
+with the test file loaded, against 373 MiB and 442 MiB, roughly 2.3
+to 3.0 times less. Idle and loaded CPU measure 0.03% and 0.00% of one core
 over 30 s after a repaint-loop fix (the first measurement caught
 51.1% idle; the cause, fix, and before/after numbers are documented).
 Every

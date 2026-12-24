@@ -41,12 +41,12 @@ the one binary is the whole program.
 
 Runtime, measured for both under identical conditions on one Linux VM
 (same virtual display, same 3-minute test file, fresh configuration):
-median startup 0.43 s against 3.34 s (about 7.7x faster), RAM 119 MiB
-idle and 182 MiB loaded against 329 MiB and 428 MiB (about 2.4 to
-2.8x less). Idle and loaded CPU measure 0.00% of one core over 30 s
-after a repaint-loop fix; the first measurement caught 51.1% idle
-CPU, and MP3 export of the 3-minute file improved from a 46.4 s to a
-19.4 s median in the same optimization pass. Full method, raw runs,
+median startup 0.17 s against 1.70 s (about 10x faster), RAM 125 MiB
+idle and 192 MiB loaded against 373 MiB and 442 MiB (about 2.3 to
+3.0x less). Idle and loaded CPU measure 0.03% and 0.00% of one core
+over 30 s after a repaint-loop fix; the first measurement caught
+51.1% idle CPU, and MP3 export of the 3-minute file takes a 4.2 s
+median on the final build. Full method, raw runs,
 and before/after numbers are in
 [BENCHMARKS.md](BENCHMARKS.md).
 
@@ -95,7 +95,7 @@ in the wild are expected to become issues and pull requests.
   against GitHub releases.
 - Native .ruaudacity project files, synthesized demo project, and CLI
   commands info, convert, demo, script, nyquist, plugins,
-  update-check, and version. 130 unit tests across the workspace.
+  update-check, and version. 132 unit tests across the workspace.
 
 ## Known limitations
 
@@ -119,16 +119,19 @@ Honest list; [PARITY.md](PARITY.md) has the complete audit.
 - Clip move in the GUI moves the whole track content; independent
   overlapping clip dragging is not there yet. The time track drives
   the ruler but does not time-stretch audio.
-- No draw tool, multi-tool, punch and roll or timer recording,
-  scrubbing, play at speed, or workspace layouts.
+- Draw and multi-tool set the editing mode but do not yet change
+  editing behavior; workspace presets are registered but do not yet
+  rearrange the layout.
 - Audacity cloud, accounts, and audio.com are a proprietary service
   and are not implemented.
-- Playback and recording are implemented through cpal but were not
-  yet verified on the author's real hardware at release time.
-- Only a Linux x86_64 build is packaged and measured for 1.0.0 so
-  far. The code is cross-platform Rust and CI builds on Linux,
-  Windows, and macOS, but Windows and macOS downloads are not part
-  of this release yet.
+- Playback, recording, and VST plug-in hosting on Windows are
+  awaiting community testing: they are implemented and the Windows
+  build cross-compiles and packages cleanly, but were not yet
+  verified on real Windows hardware at release time. Errors found
+  there are exactly what the issue tracker is for.
+- Linux x86_64 and Windows x86_64 downloads are packaged for 1.0.0.
+  The code is cross-platform Rust and CI builds on Linux, Windows,
+  and macOS, but there is no packaged macOS download yet.
 
 ## Get involved
 
