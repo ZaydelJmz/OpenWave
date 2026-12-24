@@ -355,9 +355,11 @@ mod tests {
     fn descriptor_layout_sizes() {
         // ABI guard: Descriptor must start with UniqueID/Label/Properties.
         assert_eq!(std::mem::offset_of!(Descriptor, unique_id), 0);
+        // Label is pointer-aligned after UniqueID; on Windows c_ulong is
+        // 4 bytes, so the offset is the pointer size, not c_ulong's.
         assert_eq!(
             std::mem::offset_of!(Descriptor, label),
-            std::mem::size_of::<c_ulong>()
+            std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::size_of::<PortRangeHint>(), 12);
     }
