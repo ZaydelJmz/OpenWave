@@ -21,7 +21,7 @@ margin.
 
 **The ruAudacity 1.0.0 Linux x86_64 download is about 9.5 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,734,830 bytes against 73,726,456 bytes; 7,734,830 / 73,726,456 =
+(7,736,992 bytes against 73,726,456 bytes; 7,736,992 / 73,726,456 =
 10.5% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
@@ -39,8 +39,8 @@ Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
 | Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,556,296 | 16.56 | 15.79 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,734,830 | 7.73 | 7.38 |
-| Source archive `ruAudacity-1.0.0-source.zip` | 719,087 | 0.72 | 0.69 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,736,992 | 7.73 | 7.38 |
+| Source archive `ruAudacity-1.0.0-source.zip` | 725,367 | 0.72 | 0.69 |
 
 The release profile is defined in the workspace `Cargo.toml`:
 `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`.
@@ -106,9 +106,9 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,734,830 B | 73,726,456 B | 73,726,456 / 7,734,830 = 9.53 | **9.5x smaller download** |
+| Linux x86_64 download: tar.gz vs AppImage | 7,736,992 B | 73,726,456 B | 73,726,456 / 7,736,992 = 9.53 | **9.5x smaller download** |
 | Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,556,296 B | 73,726,456 B | 73,726,456 / 16,556,296 = 4.45 | 4.5x smaller executable |
-| Source archive: zip vs tar.xz (see caveat) | 719,087 B | 190,743,760 B | 190,743,760 / 719,087 = 265.26 | 265x smaller source archive |
+| Source archive: zip vs tar.xz (see caveat) | 725,367 B | 190,743,760 B | 190,743,760 / 725,367 = 262.97 | 263x smaller source archive |
 
 Caveats, stated plainly:
 
