@@ -15,6 +15,7 @@ struct PlayState {
     finished: bool,
     level_l: f32,
     level_r: f32,
+    speed: f64,
 }
 
 pub struct AudioEngine {
@@ -60,6 +61,8 @@ impl AudioEngine {
     pub fn device_info(&self) -> String {
         let host = cpal::default_host();
         let mut lines = vec![format!("Audio host: {}", host.id().name())];
+        lines.push(format!("Default output: {}", self.output_name));
+        lines.push(format!("Default input: {}", self.input_name));
         lines.push("Output devices:".to_string());
         if let Ok(devices) = host.output_devices() {
             for d in devices {
@@ -75,14 +78,15 @@ impl AudioEngine {
         lines.join("\n")
     }
 
-    /// Start playback of an interleaved stereo buffer from `start_frame`
-    /// (in buffer frames). `loop_range` is in buffer frames.
-    pub fn play(
+    /// Play-at-speed: `speed` multiplies the frame step, so pitch and
+    /// tempo change together like Audacity's play-at-speed slider.
+    pub fn play_with_speed(
         &mut self,
         buffer: Vec<f32>,
         sample_rate: u32,
         start_frame: usize,
         loop_range: Option<(usize, usize)>,
+        speed: f64,
     ) -> Result<(), String> {
         self.stop_stream();
         let host = cpal::default_host();
@@ -109,6 +113,7 @@ impl AudioEngine {
             state.paused = false;
             state.loop_range = loop_range;
             state.finished = false;
+            state.speed = speed.clamp(0.1, 4.0);
         }
         let play = Arc::clone(&self.play);
         let stream = device
@@ -117,7 +122,7 @@ impl AudioEngine {
                 move |data: &mut [f32], _| {
                     let mut state = play.lock().unwrap();
                     let total_frames = state.buffer.len() / 2;
-                    let step = state.sample_rate as f64 / device_sr;
+                    let step = state.sample_rate as f64 / device_sr * state.speed.max(0.01);
                     let mut peak_l = 0.0f32;
                     let mut peak_r = 0.0f32;
                     for frame in data.chunks_mut(device_channels) {

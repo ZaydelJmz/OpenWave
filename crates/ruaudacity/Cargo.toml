@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 ruaudacity-core = { path = "../ruaudacity-core" }
+ruaudacity-plugin-host = { path = "../ruaudacity-plugin-host" }
 eframe = "0.29"
 egui = "0.29"
 cpal = "0.15"

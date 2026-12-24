@@ -1,0 +1,15 @@
+[package]
+name = "ruaudacity-plugin-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Native audio plug-in hosting for ruAudacity: VST3, CLAP, LV2, LADSPA and VST2 processing"
+
+[dependencies]
+libloading = "0.8"
+hound = "3.5"
+clack-host = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "params", "audio-ports", "latency", "tail"] }
+vst3 = "0.3"

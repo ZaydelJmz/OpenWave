@@ -17,9 +17,9 @@ Group.
 
 ## How much lighter
 
-The Linux download is 7.29 MB, about 10.1 times smaller than
+The Linux download is 7.51 MB, about 9.8 times smaller than
 Audacity 4.0.2's 73.73 MB Linux x86_64 AppImage. The release binary itself
-is 16.06 MB. Every number behind that sentence, the method, the
+is 16.45 MB. Every number behind that sentence, the method, the
 official sources, and the arithmetic are in docs/BENCHMARKS.md. Only
 comparable pairs are compared: download package against download package
 on the same platform. No startup or memory ratio is claimed, because
@@ -72,9 +72,13 @@ those were not measured under identical conditions.
   macro save and load, and a headless script runner.
 - Nyquist subset interpreter: load .ny plug-ins from the plugins folder
   and they appear in the Generate and Effect menus by type.
-- CLAP, VST3, LV2, LADSPA, and VST2 plug-in discovery with parameter
-  metadata. Native plug-in hosting is not implemented yet and says so
-  honestly instead of faking audio. See docs/PARITY.md.
+- Native plug-in hosting that actually processes audio: VST3, CLAP,
+  LV2, LADSPA, and VST2, scanned from standard folders, with a generic
+  parameter dialog (sliders from plug-in metadata), destructive apply
+  to the selection, realtime effect stack slots with bypass, latency
+  compensation, tail capture, and mono/stereo adaptation. Proven with
+  real LSP plug-ins in all five formats. Audio Unit (macOS) and Vamp
+  are documented, not implemented. See docs/PARITY.md.
 - Preferences dialog with Devices, Playback, Recording, Quality,
   Interface, Tracks, Import/Export, and Shortcuts categories, persisted
   to a config file, with shortcut customization for main actions.
@@ -118,8 +122,10 @@ The binary is target/release/ruaudacity.
 
 - crates/ruaudacity-core: audio model, DSP, spectral processing, effects,
   editing, generate, encoders, metadata, MIDI, .aup3/.aup4 import,
-  macros and scripting, the Nyquist subset interpreter, plug-in
-  discovery, and the project format. Unit tested, no GUI.
+  macros and scripting, the Nyquist subset interpreter, and the
+  project format. Unit tested, no GUI.
+- crates/ruaudacity-plugin-host: native VST3/CLAP/LV2/LADSPA/VST2
+  hosting with isolated unsafe FFI.
 - crates/ruaudacity: egui desktop interface, cpal playback and
   recording, and the CLI.
 
@@ -139,12 +145,12 @@ Good first issues:
 - Draw tool and multi-tool.
 - Label export.
 - Certified true-peak loudness metering.
-- Native CLAP or LV2 hosting in a sandboxed process.
+- Sandboxed out-of-process plug-in hosting (hosting is in-process today).
 - Play at speed and scrubbing.
 
 ## Roadmap
 
-- Native plug-in hosting, starting with CLAP or LV2 in a sandbox.
+- Out-of-process plug-in sandbox, Audio Unit hosting on macOS.
 - Full Nyquist compatibility.
 - Opus and FFmpeg format coverage.
 - Higher quality pitch, tempo, and time stretching.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ruaudacity-core", "crates/ruaudacity"]
+members = ["crates/ruaudacity-core", "crates/ruaudacity", "crates/ruaudacity-plugin-host"]
 
 [workspace.package]
 version = "1.0.0"

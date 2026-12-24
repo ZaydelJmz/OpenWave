@@ -9,6 +9,7 @@
 //! native project format. Independent implementation, no Audacity code.
 
 pub mod advanced;
+pub mod changelog_features;
 pub mod compat;
 pub mod dsp;
 pub mod dsp_extra;
@@ -17,6 +18,7 @@ pub mod effects;
 pub mod effects2;
 pub mod encode;
 pub mod generate;
+pub mod historical_features;
 pub mod io;
 pub mod metadata;
 pub mod midi;

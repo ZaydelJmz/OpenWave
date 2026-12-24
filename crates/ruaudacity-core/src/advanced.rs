@@ -781,6 +781,13 @@ pub struct TrackPrefs {
     pub show_spectrogram_default: bool,
     /// Waveform vertical dB range (e.g. 60.0 for -60..0 dB display).
     pub waveform_db_range: f32,
+    /// Show the RMS band inside waveforms (View menu toggle).
+    #[serde(default = "default_true")]
+    pub show_rms_in_waveform: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for TrackPrefs {
@@ -788,6 +795,7 @@ impl Default for TrackPrefs {
         Self {
             show_spectrogram_default: false,
             waveform_db_range: 60.0,
+            show_rms_in_waveform: true,
         }
     }
 }
@@ -796,6 +804,9 @@ impl Default for TrackPrefs {
 pub struct ImportExportPrefs {
     pub export_format: ExportFormat,
     pub export_bitrate_kbps: u32,
+    /// Detect an imported loop's tempo and align it to the project.
+    #[serde(default = "default_true")]
+    pub auto_tempo_detection: bool,
 }
 
 impl Default for ImportExportPrefs {
@@ -803,6 +814,7 @@ impl Default for ImportExportPrefs {
         Self {
             export_format: ExportFormat::Wav,
             export_bitrate_kbps: 192,
+            auto_tempo_detection: true,
         }
     }
 }
@@ -826,6 +838,9 @@ pub struct Preferences {
     pub snap_enabled: bool,
     /// Autosave interval in minutes; 0 disables autosave.
     pub autosave_minutes: u32,
+    /// Skip scanning plug-in folders at startup (Effects preference).
+    #[serde(default)]
+    pub skip_plugin_scan: bool,
 }
 
 impl Preferences {
@@ -894,8 +909,17 @@ impl Preferences {
             "import_export.export_bitrate_kbps={}\n",
             self.import_export.export_bitrate_kbps
         );
+        out += &format!(
+            "tracks.show_rms_in_waveform={}\n",
+            self.tracks.show_rms_in_waveform
+        );
+        out += &format!(
+            "import_export.auto_tempo_detection={}\n",
+            self.import_export.auto_tempo_detection
+        );
         out += &format!("snap_enabled={}\n", self.snap_enabled);
         out += &format!("autosave_minutes={}\n", self.autosave_minutes);
+        out += &format!("skip_plugin_scan={}\n", self.skip_plugin_scan);
         let mut shortcuts: Vec<_> = self.shortcuts.iter().collect();
         shortcuts.sort();
         for (action, binding) in shortcuts {
@@ -989,6 +1013,18 @@ impl Preferences {
                 }
                 "autosave_minutes" => {
                     prefs.autosave_minutes = value.parse().map_err(|_| err("autosave_minutes"))?
+                }
+                "tracks.show_rms_in_waveform" => {
+                    prefs.tracks.show_rms_in_waveform =
+                        parse_bool(value).ok_or_else(|| err("show_rms_in_waveform"))?
+                }
+                "import_export.auto_tempo_detection" => {
+                    prefs.import_export.auto_tempo_detection =
+                        parse_bool(value).ok_or_else(|| err("auto_tempo_detection"))?
+                }
+                "skip_plugin_scan" => {
+                    prefs.skip_plugin_scan =
+                        parse_bool(value).ok_or_else(|| err("skip_plugin_scan"))?
                 }
                 _ => {
                     if let Some(action) = key.strip_prefix("shortcut.") {
@@ -2021,6 +2057,9 @@ mod tests {
         prefs.import_export.export_format = ExportFormat::Mp3;
         prefs.recording.sound_activated = true;
         prefs.recording.threshold_db = -42.5;
+        prefs.tracks.show_rms_in_waveform = false;
+        prefs.import_export.auto_tempo_detection = false;
+        prefs.skip_plugin_scan = true;
         prefs
             .shortcuts
             .insert("export".to_string(), "Ctrl+Shift+E".to_string());
@@ -2036,6 +2075,14 @@ mod tests {
         assert_eq!(back.shortcuts["export"], "Ctrl+Shift+E");
         assert!(back.snap_enabled);
         assert_eq!(back.autosave_minutes, 5);
+        assert!(!back.tracks.show_rms_in_waveform);
+        assert!(!back.import_export.auto_tempo_detection);
+        assert!(back.skip_plugin_scan);
+        // Defaults: RMS shown, tempo detection on, plug-ins scanned.
+        let defaults = Preferences::new();
+        assert!(defaults.tracks.show_rms_in_waveform);
+        assert!(defaults.import_export.auto_tempo_detection);
+        assert!(!defaults.skip_plugin_scan);
         // Unknown keys ignored, bad known values rejected.
         assert!(Preferences::from_key_value_str("future.key=1\n").is_ok());
         assert!(Preferences::from_key_value_str("playback.buffer_ms=abc\n").is_err());

@@ -8,15 +8,20 @@ source archive against a source archive. No startup-time or memory
 claim is made in this document, because those have not been measured
 yet under controlled conditions (see "Not yet measured" below).
 
-Measured on 2026-12-23 (Asia/Jakarta) on the final packaged
-ruAudacity 1.0.0 artifacts, after the full feature batch landed.
+Measured on 2026-12-24 (Asia/Jakarta) on the final packaged
+ruAudacity 1.0.0 artifacts, after the UI, changelog-history, and
+native plug-in hosting batch landed. Package byte counts are from
+the final archives; updating this document changes the archives by
+a few hundred bytes, so the counts are re-measured after the last
+documentation edit and may differ from a rebuilt archive by that
+margin.
 
 ## Headline result
 
-**The ruAudacity 1.0.0 Linux x86_64 download is about 10.1 times
+**The ruAudacity 1.0.0 Linux x86_64 download is about 9.8 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,289,923 bytes against 73,726,456 bytes; 7,289,923 / 73,726,456 =
-9.9% of the size).
+(7,509,592 bytes against 73,726,456 bytes; 7,509,592 / 73,726,456 =
+10.2% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
 everything Audacity does. Audacity is a much larger application built
@@ -28,13 +33,13 @@ bundled runtime.
 
 ## ruAudacity 1.0.0, measured locally
 
-Measured on 2026-12-23 with `stat -c '%n %s bytes' <file>`:
+Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
-| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,059,912 | 16.06 | 15.32 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,289,923 | 7.29 | 6.95 |
-| Source archive `ruAudacity-1.0.0-source.zip` | 436,146 | 0.44 | 0.42 |
+| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,450,696 | 16.45 | 15.69 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,509,592 | 7.51 | 7.16 |
+| Source archive `ruAudacity-1.0.0-source.zip` | 560,497 | 0.56 | 0.53 |
 
 The release profile is defined in the workspace `Cargo.toml`:
 `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`.
@@ -42,22 +47,23 @@ The tarball is smaller than the binary because gzip compresses it; the
 installed size on disk is the binary size above, plus nothing else: no
 installer, no shared data directory, no plugin bundle.
 
-Code size, measured 2026-12-23 with
+Code size, measured 2026-12-24 with
 `find crates -name '*.rs' -exec wc -l {} +` (all lines, including
 comments, blank lines, and unit tests):
 
 | Crate | Rust files | Lines |
 | --- | ---: | ---: |
-| `crates/ruaudacity-core` | 19 | 12,519 |
-| `crates/ruaudacity` | 2 | 5,619 |
-| Total | 21 | 18,138 |
+| `crates/ruaudacity-core` | 21 | 15,733 |
+| `crates/ruaudacity-plugin-host` | 7 | 3,385 |
+| `crates/ruaudacity` | 2 | 6,800 |
+| Total | 30 | 25,918 |
 
 
-Dependencies, counted 2026-12-23 with
-`grep -c '^\[\[package\]\]' Cargo.lock`: 475 `[[package]]` entries in
-`Cargo.lock`, of which 2 are the workspace crates themselves
-(`ruaudacity`, `ruaudacity-core`), leaving 473 external package
-entries covering 428 distinct crate names (some crates appear at more
+Dependencies, counted 2026-12-24 with
+`grep -c '^\[\[package\]\]' Cargo.lock`: 483 `[[package]]` entries in
+`Cargo.lock`, of which 3 are the workspace crates themselves
+(`ruaudacity`, `ruaudacity-core`, `ruaudacity-plugin-host`), leaving
+480 external package entries covering 435 distinct crate names (some crates appear at more
 than one version). Most of these are transitive dependencies of the
 GUI (egui/eframe), audio device (cpal), and codec (symphonia) stacks;
 they are compiled into the single binary above, not shipped alongside
@@ -99,9 +105,9 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,289,923 B | 73,726,456 B | 73,726,456 / 7,289,923 = 10.11 | **10.1x smaller download** |
-| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,059,912 B | 73,726,456 B | 73,726,456 / 16,059,912 = 4.59 | 4.6x smaller executable |
-| Source archive: zip vs tar.xz (see caveat) | 436,146 B | 190,743,760 B | 190,743,760 / 436,146 = 437.07 | 437x smaller source archive |
+| Linux x86_64 download: tar.gz vs AppImage | 7,509,592 B | 73,726,456 B | 73,726,456 / 7,509,592 = 9.82 | **9.8x smaller download** |
+| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,450,696 B | 73,726,456 B | 73,726,456 / 16,450,696 = 4.48 | 4.5x smaller executable |
+| Source archive: zip vs tar.xz (see caveat) | 560,497 B | 190,743,760 B | 190,743,760 / 560,497 = 340.31 | 340x smaller source archive |
 
 Caveats, stated plainly:
 
@@ -117,7 +123,7 @@ Caveats, stated plainly:
   this caveat.
 - Smaller is not the same as more capable. See [PARITY.md](PARITY.md)
   for the feature-by-feature audit, including everything ruAudacity
-  1.0.0 does not yet do (native plug-in hosting, full Nyquist
+  1.0.0 does not yet do (plug-in GUI hosting, full Nyquist
   compatibility, cloud services, and more).
 
 ## Not yet measured

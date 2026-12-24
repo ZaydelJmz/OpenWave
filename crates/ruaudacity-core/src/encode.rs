@@ -154,6 +154,15 @@ pub fn encode_mp3_bytes(
     builder
         .set_quality(mp3lame_encoder::Quality::Best)
         .map_err(|e| format!("MP3 encoder: {e}"))?;
+    // Stereo MP3 always uses joint stereo (best quality per bit);
+    // mono stays mono.
+    builder
+        .set_mode(if channels.len() == 1 {
+            mp3lame_encoder::Mode::Mono
+        } else {
+            mp3lame_encoder::Mode::JointStereo
+        })
+        .map_err(|e| format!("MP3 encoder: {e}"))?;
     let mut encoder = builder
         .build()
         .map_err(|e| format!("Cannot initialise MP3 encoder: {e}"))?;

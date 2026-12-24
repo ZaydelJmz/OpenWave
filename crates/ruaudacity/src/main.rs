@@ -157,18 +157,7 @@ fn main() {
                 return;
             }
             "plugins" => {
-                let plugins = compat::scan_plugins();
-                if plugins.is_empty() {
-                    println!("No CLAP, VST3, or LV2 plugins found in standard folders.");
-                }
-                for plugin in &plugins {
-                    println!(
-                        "{} [{}] {}",
-                        plugin.name,
-                        plugin.format.label(),
-                        plugin.path.display()
-                    );
-                }
+                plugins_command(&args[1..]);
                 return;
             }
             "update-check" => {
@@ -307,9 +296,201 @@ fn print_help() {
     println!("  ruaudacity demo <out.wav>   Render the demo project (any export format)");
     println!("  ruaudacity script <file>    Run macro/script commands headless");
     println!("  ruaudacity nyquist <plugin.ny> <out.wav>");
-    println!("  ruaudacity plugins          Scan CLAP/VST3/LV2 plugin folders");
+    println!("  ruaudacity plugins [list]   List VST3/CLAP/LV2/LADSPA/VST2 plugins");
+    println!("  ruaudacity plugins describe <plugin-name-or-path>");
+    println!(
+        "  ruaudacity plugins process <plugin-name-or-path> <in.wav> <out.wav> [param=value ...]"
+    );
     println!("  ruaudacity update-check     Check GitHub releases for updates");
     println!("  ruaudacity --version");
+}
+
+/// `ruaudacity plugins [list|describe|process ...]` — native plug-in
+/// hosting (VST3/CLAP/LV2/LADSPA/VST2) via ruaudacity-plugin-host.
+/// Bare `ruaudacity plugins` keeps the old behaviour: list what the
+/// standard folders contain.
+fn plugins_command(args: &[String]) {
+    use ruaudacity_plugin_host as host;
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    match sub {
+        "list" => {
+            let (plugins, errors) = host::scan_plugins_detailed();
+            if plugins.is_empty() {
+                println!("No VST3, CLAP, LV2, LADSPA, or VST2 plugins found in standard folders.");
+            }
+            for plugin in &plugins {
+                println!(
+                    "{} [{}] {}",
+                    plugin.name,
+                    plugin.format.label(),
+                    plugin.path.display()
+                );
+            }
+            for error in &errors {
+                eprintln!("scan: {error}");
+            }
+        }
+        "describe" => {
+            let Some(query) = args.get(1) else {
+                eprintln!("Usage: ruaudacity plugins describe <plugin-name-or-path>");
+                std::process::exit(2);
+            };
+            let plugin = find_host_plugin(query);
+            match host::describe_plugin(&plugin) {
+                Ok(described) => {
+                    println!(
+                        "{} [{}] {}",
+                        described.name,
+                        described.format.label(),
+                        described.path.display()
+                    );
+                    println!("ID: {}", described.unique_id);
+                    if !described.vendor.is_empty() {
+                        println!("Vendor: {}", described.vendor);
+                    }
+                    for param in &described.parameters {
+                        println!(
+                            "  {} = {} ({}..={} {})",
+                            param.name, param.default, param.min, param.max, param.units
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "process" => {
+            let (Some(query), Some(input), Some(output)) = (args.get(1), args.get(2), args.get(3))
+            else {
+                eprintln!(
+                    "Usage: ruaudacity plugins process <plugin-name-or-path> <in.wav> <out.wav> [param=value ...]"
+                );
+                std::process::exit(2);
+            };
+            let params = match host::parse_params(&args[4..]) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            };
+            let plugin = find_host_plugin(query);
+            let track = match load_any_audio(Path::new(input)) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
+            let channels = track.channels.len().max(1);
+            let frames = track.channels.first().map(|c| c.len()).unwrap_or(0);
+            let mut interleaved = Vec::with_capacity(frames * channels);
+            for f in 0..frames {
+                for channel in &track.channels {
+                    interleaved.push(channel.get(f).copied().unwrap_or(0.0));
+                }
+            }
+            match host::process_file_or_buffer(
+                &plugin,
+                &interleaved,
+                channels as u32,
+                track.sample_rate,
+                &params,
+            ) {
+                Ok((out, latency)) => {
+                    let out_frames = out.len() / channels;
+                    let mut planar = vec![Vec::with_capacity(out_frames); channels];
+                    for frame in out.chunks_exact(channels) {
+                        for (c, sample) in frame.iter().enumerate() {
+                            planar[c].push(*sample);
+                        }
+                    }
+                    match encode::export_audio(
+                        Path::new(output),
+                        &planar,
+                        track.sample_rate,
+                        &Metadata::default(),
+                        &ExportOptions::default(),
+                    ) {
+                        Ok(()) => println!(
+                            "Processed {} [{}] -> {output} ({out_frames} frames, latency {latency} samples)",
+                            plugin.name,
+                            plugin.format.label()
+                        ),
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        other => {
+            eprintln!("Unknown plugins subcommand '{other}'. Use list, describe, or process.");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Resolve a plug-in by name/id from the standard folders, or directly
+/// from a path to a plug-in file/bundle (first plug-in inside it, or
+/// `path#unique-id` to pick one from a multi-plug-in bundle).
+fn find_host_plugin(query: &str) -> ruaudacity_plugin_host::PluginInfo {
+    use ruaudacity_plugin_host as host;
+    let (path_part, id_part) = match query.rsplit_once('#') {
+        Some((p, id)) if Path::new(p).exists() => (p, Some(id)),
+        _ => (query, None),
+    };
+    let path = Path::new(path_part);
+    if path.exists() {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let formats: &[host::PluginFormat] = match ext.as_str() {
+            "vst3" => &[host::PluginFormat::Vst3],
+            "clap" => &[host::PluginFormat::Clap],
+            "lv2" => &[host::PluginFormat::Lv2],
+            "vst" => &[host::PluginFormat::Vst2],
+            _ => &[
+                host::PluginFormat::Ladspa,
+                host::PluginFormat::Vst2,
+                host::PluginFormat::Clap,
+                host::PluginFormat::Vst3,
+            ],
+        };
+        for format in formats {
+            if let Ok(plugins) = host::enumerate_path(path, *format) {
+                if let Some(id) = id_part {
+                    if let Some(plugin) = host::find_plugin(&plugins, id) {
+                        return plugin.clone();
+                    }
+                } else if let Some(plugin) = plugins.into_iter().next() {
+                    return plugin;
+                }
+            }
+        }
+        eprintln!("No supported plugin found at {path_part}");
+        std::process::exit(1);
+    }
+    let plugins = host::list_plugins();
+    match host::find_plugin(&plugins, query) {
+        Some(plugin) => plugin.clone(),
+        None => {
+            eprintln!(
+                "Plugin '{query}' not found in standard folders ({} scanned).",
+                plugins.len()
+            );
+            std::process::exit(1);
+        }
+    }
 }
 
 fn light_visuals() -> egui::Visuals {
@@ -373,6 +554,8 @@ enum FileMode {
     SaveMidi,
     MacroLoad,
     MacroSave,
+    ImportRaw,
+    ExportSelection,
 }
 
 struct FileDialog {
@@ -409,6 +592,13 @@ enum Dialog {
     Shortcuts,
     Info(String, String),
     Panel(&'static str),
+    PluginEffect(PluginEffectDialog),
+}
+
+#[derive(Clone)]
+struct PluginEffectDialog {
+    plugin: ruaudacity_plugin_host::PluginInfo,
+    values: Vec<f64>,
 }
 
 type PeakCache = HashMap<u64, (u64, Vec<Vec<PeakBucket>>)>;
@@ -458,6 +648,20 @@ struct RuAudacityApp {
     pref_category: usize,
     tempo_bpm: f64,
     shortcut_edit: String,
+    show_home: bool,
+    tool_mode: &'static str,
+    time_sig_num: u32,
+    time_sig_den: u32,
+    snap_division: f64,
+    play_speed: f32,
+    collapsed_tracks: std::collections::HashSet<u64>,
+    pinned_playhead: bool,
+    db_waveform_scale: bool,
+    zoom_toggle_prev: Option<f32>,
+    home_search: String,
+    overdub: bool,
+    host_plugins: Vec<ruaudacity_plugin_host::PluginInfo>,
+    host_scanned: bool,
 }
 
 impl Default for RuAudacityApp {
@@ -514,6 +718,20 @@ impl Default for RuAudacityApp {
             pref_category: 0,
             tempo_bpm: 120.0,
             shortcut_edit: String::new(),
+            show_home: true,
+            tool_mode: "Selection",
+            time_sig_num: 4,
+            time_sig_den: 4,
+            snap_division: 0.125,
+            play_speed: 1.0,
+            collapsed_tracks: std::collections::HashSet::new(),
+            pinned_playhead: false,
+            db_waveform_scale: false,
+            zoom_toggle_prev: None,
+            home_search: String::new(),
+            overdub: true,
+            host_plugins: Vec::new(),
+            host_scanned: false,
         }
     }
 }
@@ -555,6 +773,7 @@ fn fmt_time(sec: f64) -> String {
 
 impl RuAudacityApp {
     fn load_demo(&mut self) {
+        self.show_home = false;
         self.project = demo_project();
         self.project_path = None;
         self.dirty = false;
@@ -719,6 +938,7 @@ impl RuAudacityApp {
         }
     }
 
+    #[allow(clippy::needless_range_loop)]
     fn rendered_project(&self) -> Project {
         let mut project = self.project.clone();
         for track in &mut project.tracks {
@@ -726,7 +946,49 @@ impl RuAudacityApp {
                 if slot.bypass {
                     continue;
                 }
-                if let Some(effect) = effect_from_slot(&slot) {
+                if let Some(name) = slot.name.strip_prefix("Plugin: ") {
+                    static CACHE: std::sync::OnceLock<Vec<ruaudacity_plugin_host::PluginInfo>> =
+                        std::sync::OnceLock::new();
+                    let plugins = CACHE.get_or_init(ruaudacity_plugin_host::list_plugins);
+                    if let Some(plugin) = plugins.iter().find(|pl| pl.name == name) {
+                        if let Ok(described) = ruaudacity_plugin_host::describe_plugin(plugin) {
+                            let params: Vec<(String, f64)> = described
+                                .parameters
+                                .iter()
+                                .zip(slot.params.iter())
+                                .map(|(p, v)| (p.name.clone(), *v as f64))
+                                .collect();
+                            let channels = track.channels.len().clamp(1, 2);
+                            let frames = track.frames();
+                            let mut interleaved = Vec::with_capacity(frames * channels);
+                            for i in 0..frames {
+                                for ch in 0..channels {
+                                    interleaved
+                                        .push(track.channels[ch].get(i).copied().unwrap_or(0.0));
+                                }
+                            }
+                            if let Ok((out, _latency)) =
+                                ruaudacity_plugin_host::process_file_or_buffer(
+                                    &described,
+                                    &interleaved,
+                                    channels as u32,
+                                    track.sample_rate,
+                                    &params,
+                                )
+                            {
+                                for ch in 0..channels {
+                                    track.channels[ch] = out
+                                        .iter()
+                                        .skip(ch)
+                                        .step_by(channels)
+                                        .take(frames)
+                                        .copied()
+                                        .collect();
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(effect) = effect_from_slot(&slot) {
                     let frames = track.frames();
                     apply_effect(track, (0, frames), effect);
                 }
@@ -773,6 +1035,19 @@ impl RuAudacityApp {
     fn snap_frame(&self, frame: usize) -> usize {
         if !self.prefs.snap_enabled {
             return frame;
+        }
+        // Beat-grid snap from the bottom toolbar: tempo, time signature
+        // note value and Snap division (1/8 = half a quarter-note beat).
+        if self.tempo_bpm > 0.0 && self.snap_division > 0.0 {
+            let beat_frames = self.project.sample_rate as f64 * 60.0 / self.tempo_bpm;
+            let grid = beat_frames * 4.0 * self.snap_division;
+            if grid >= 1.0 {
+                let snapped = (frame as f64 / grid).round() * grid;
+                let threshold = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as f64;
+                if (snapped - frame as f64).abs() <= threshold.max(grid / 2.0) {
+                    return snapped.max(0.0) as usize;
+                }
+            }
         }
         let threshold = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as usize;
         let mut candidates: Vec<usize> = Vec::new();
@@ -888,10 +1163,13 @@ impl RuAudacityApp {
         } else {
             None
         };
-        match self
-            .engine
-            .play(buffer, self.project.sample_rate, start, loop_range)
-        {
+        match self.engine.play_with_speed(
+            buffer,
+            self.project.sample_rate,
+            start,
+            loop_range,
+            self.play_speed as f64,
+        ) {
             Ok(()) => self.status = "Playing".to_string(),
             Err(e) => self.status = e,
         }
@@ -1750,6 +2028,137 @@ impl RuAudacityApp {
         }
     }
 
+    fn import_raw(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let frames = bytes.len() / 4;
+                let mut left = Vec::with_capacity(frames);
+                let mut right = Vec::with_capacity(frames);
+                for i in 0..frames {
+                    let l = i16::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1]]) as f32 / 32768.0;
+                    let r =
+                        i16::from_le_bytes([bytes[i * 4 + 2], bytes[i * 4 + 3]]) as f32 / 32768.0;
+                    left.push(l);
+                    right.push(r);
+                }
+                self.snapshot();
+                let name = path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Raw")
+                    .to_string();
+                let mut track =
+                    Track::new(0, name.clone(), vec![left, right], self.project.sample_rate);
+                track.clips.push(ClipData {
+                    id: 1,
+                    name,
+                    start_frames: 0,
+                    length_frames: frames,
+                });
+                let id = self.project.add_track(track);
+                self.selected_track = Some(id);
+                self.show_home = false;
+                self.dirty = true;
+                self.status = format!(
+                    "Imported raw 16-bit LE stereo, {frames} frames at {} Hz",
+                    self.project.sample_rate
+                );
+            }
+            Err(e) => self.status = format!("Import raw failed: {e}"),
+        }
+    }
+
+    fn export_selection_to(&mut self, path: &Path) {
+        let Some(range) = self.selection_range() else {
+            self.status = "Select a range first, then Export Selection".to_string();
+            return;
+        };
+        let rendered = self.rendered_project();
+        let mix = mixdown(&rendered, range);
+        let channels = deinterleave(&mix);
+        match encode::export_audio(
+            path,
+            &channels,
+            self.project.sample_rate,
+            &self.project_metadata(),
+            &self.export_options(),
+        ) {
+            Ok(()) => {
+                self.add_recent(path);
+                self.status = format!("Exported selection to {}", path.display());
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    fn apply_plugin_dialog(&mut self, dialog: &PluginEffectDialog) {
+        let Some(id) = self
+            .selected_track
+            .or_else(|| self.project.tracks.first().map(|t| t.id))
+        else {
+            self.status = "No track to process".to_string();
+            return;
+        };
+        let Some(track) = self.project.track(id).cloned() else {
+            return;
+        };
+        let range = self.local_range(&track);
+        let channels = track.channels.len().clamp(1, 2);
+        let frames = range.1.saturating_sub(range.0);
+        if frames == 0 {
+            self.status = "Select audio first".to_string();
+            return;
+        }
+        let mut interleaved = Vec::with_capacity(frames * channels);
+        for i in range.0..range.1 {
+            for ch in 0..channels {
+                interleaved.push(track.channels[ch].get(i).copied().unwrap_or(0.0));
+            }
+        }
+        let params: Vec<(String, f64)> = dialog
+            .plugin
+            .parameters
+            .iter()
+            .zip(dialog.values.iter())
+            .map(|(p, v)| (p.name.clone(), *v))
+            .collect();
+        match ruaudacity_plugin_host::process_file_or_buffer(
+            &dialog.plugin,
+            &interleaved,
+            channels as u32,
+            track.sample_rate,
+            &params,
+        ) {
+            Ok((out, latency)) => {
+                self.snapshot_named("Native Plug-in");
+                let out_frames = out.len() / channels;
+                if let Some(track) = self.project.track_mut(id) {
+                    for ch in 0..channels {
+                        let rendered: Vec<f32> =
+                            out.iter().skip(ch).step_by(channels).copied().collect();
+                        track.channels[ch].splice(range.0..range.1, rendered);
+                    }
+                    for clip in &mut track.clips {
+                        if clip.start_frames >= range.1 {
+                            clip.start_frames = (clip.start_frames as i64 + out_frames as i64
+                                - frames as i64)
+                                .max(0) as usize;
+                        }
+                    }
+                }
+                self.bump(id);
+                self.dirty = true;
+                self.status = format!(
+                    "Processed with [{}] {} (latency {latency} samples compensated, tail kept)",
+                    dialog.plugin.format.label(),
+                    dialog.plugin.name
+                );
+            }
+            Err(e) => self.status = format!("Plug-in processing failed: {e}"),
+        }
+    }
+
     fn export_mix_to(&mut self, path: &Path) {
         let range = self.selection_range().unwrap_or((0, 0));
         let rendered = self.rendered_project();
@@ -1946,6 +2355,8 @@ impl RuAudacityApp {
             FileMode::SampleData => "sample-data.txt".to_string(),
             FileMode::SaveMidi => format!("{}.mid", self.project.name),
             FileMode::MacroSave => "macro.txt".to_string(),
+            FileMode::ImportRaw => String::new(),
+            FileMode::ExportSelection => "selection.wav".to_string(),
             _ => String::new(),
         };
         self.dialog = Some(Dialog::File(FileDialog {
@@ -2214,9 +2625,14 @@ impl eframe::App for RuAudacityApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
         self.menu_bar(ctx);
-        self.toolbar(ctx);
-        self.bottom_bar(ctx);
-        self.timeline(ctx);
+        self.home_project_tabs(ctx);
+        if self.show_home {
+            self.home_screen(ctx);
+        } else {
+            self.toolbar(ctx);
+            self.bottom_bar(ctx);
+            self.timeline(ctx);
+        }
         self.show_dialog(ctx);
     }
 }
@@ -2414,6 +2830,10 @@ impl RuAudacityApp {
                             }
                         }
                     });
+                    if ui.button("Import Raw Data (16-bit LE stereo)...").clicked() {
+                        self.open_file_dialog(FileMode::ImportRaw);
+                        ui.close_menu();
+                    }
                     if ui.button("Import MIDI...").clicked() {
                         self.open_file_dialog(FileMode::OpenAudio);
                         ui.close_menu();
@@ -2437,6 +2857,10 @@ impl RuAudacityApp {
                     }
                     if ui.button("Export Selected Track...").clicked() {
                         self.open_file_dialog(FileMode::ExportTrack);
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Selection...").clicked() {
+                        self.open_file_dialog(FileMode::ExportSelection);
                         ui.close_menu();
                     }
                     if ui.button("Export Multiple...").clicked() {
@@ -2537,6 +2961,26 @@ impl RuAudacityApp {
                         self.zoom_fit(1000.0);
                         ui.close_menu();
                     }
+                    if ui.button("Zoom Toggle").clicked() {
+                        match self.zoom_toggle_prev.take() {
+                            Some(prev) => {
+                                self.zoom_toggle_prev = Some(self.px_per_sec);
+                                self.px_per_sec = prev;
+                            }
+                            None => {
+                                self.zoom_toggle_prev = Some(self.px_per_sec);
+                                self.px_per_sec = (self.px_per_sec * 4.0).min(4000.0);
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Fit Track Height").clicked() {
+                        self.collapsed_tracks.clear();
+                        self.status = "All tracks expanded to fit height".to_string();
+                        ui.close_menu();
+                    }
+                    ui.checkbox(&mut self.db_waveform_scale, "Waveform dB Scale");
+                    ui.checkbox(&mut self.pinned_playhead, "Pinned Playhead");
                     ui.separator();
                     ui.checkbox(&mut self.show_markers, "Show Markers");
                     ui.checkbox(&mut self.show_envelopes, "Show Envelopes (click waveform to add points)");
@@ -2575,6 +3019,21 @@ impl RuAudacityApp {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.loop_enabled, "Loop Play (Shift+Space)");
+                    ui.checkbox(&mut self.overdub, "Overdub (play other tracks while recording)");
+                    ui.checkbox(&mut self.prefs.playback.software_playthrough, "Software Playthrough");
+                    if ui.button("Punch and Roll Record").clicked() {
+                        let pre = (self.project.sample_rate as f64 * 2.0) as usize;
+                        let start = (self.playhead_frame as usize).saturating_sub(pre);
+                        self.selection = Some((start, self.playhead_frame as usize));
+                        self.status = "Punch and roll: 2 s pre-roll selected, recording from playhead".to_string();
+                        self.toggle_record();
+                        ui.close_menu();
+                    }
+                    if ui.button("Scrub (drag ruler to scrub)").clicked() {
+                        self.tool_mode = "Scrub";
+                        self.status = "Scrub mode: drag on the ruler or waveform".to_string();
+                        ui.close_menu();
+                    }
                     if ui.button("Skip to Start (Home)").clicked() {
                         self.playhead_frame = 0.0;
                         self.scroll_sec = 0.0;
@@ -2685,6 +3144,98 @@ impl RuAudacityApp {
                     }
                     if ui.button("Label Editor...").clicked() {
                         self.dialog = Some(Dialog::Panel("Labels"));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Sort Tracks by Name").clicked() {
+                        self.snapshot();
+                        self.project.tracks.sort_by(|a, b| a.name.cmp(&b.name));
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Align Tracks Start to Zero").clicked() {
+                        self.snapshot();
+                        for track in &mut self.project.tracks {
+                            track.offset_frames = 0;
+                            for clip in &mut track.clips {
+                                clip.start_frames = 0;
+                            }
+                        }
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Align Tracks End to End").clicked() {
+                        self.snapshot();
+                        let total = self.project.total_frames();
+                        for track in &mut self.project.tracks {
+                            let len = track.channels.iter().map(|c| c.len()).max().unwrap_or(0);
+                            track.offset_frames = total.saturating_sub(len);
+                        }
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Join Clips (selected track)").clicked() {
+                        if let Some(id) = self.selected_track {
+                            self.snapshot();
+                            if let Some(track) = self.project.track_mut(id) {
+                                if track.clips.len() > 1 {
+                                    let start = track.clips.iter().map(|c| c.start_frames).min().unwrap_or(0);
+                                    let end = track.clips.iter().map(|c| c.start_frames + c.length_frames).max().unwrap_or(0);
+                                    let name = track.clips[0].name.clone();
+                                    track.clips = vec![ClipData { id: 1, name, start_frames: start, length_frames: end - start }];
+                                }
+                            }
+                            self.dirty = true;
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Disjoin Clips at Silences (selected track)").clicked() {
+                        if let Some(id) = self.selected_track {
+                            self.snapshot();
+                            if let Some(track) = self.project.track_mut(id) {
+                                let ch = track.channels.first().cloned().unwrap_or_default();
+                                let mut clips = Vec::new();
+                                let mut start: Option<usize> = None;
+                                let gap = (track.sample_rate as usize / 2).max(1);
+                                let mut silent = 0usize;
+                                for (i, v) in ch.iter().enumerate() {
+                                    if v.abs() > 0.001 {
+                                        if start.is_none() { start = Some(i); }
+                                        silent = 0;
+                                    } else if start.is_some() {
+                                        silent += 1;
+                                        if silent >= gap {
+                                            let st = start.take().unwrap();
+                                            clips.push(ClipData { id: clips.len() as u64 + 1, name: format!("{} {}", track.name, clips.len() + 1), start_frames: st, length_frames: i - silent - st });
+                                            silent = 0;
+                                        }
+                                    }
+                                }
+                                if let Some(st) = start {
+                                    clips.push(ClipData { id: clips.len() as u64 + 1, name: format!("{} {}", track.name, clips.len() + 1), start_frames: st, length_frames: ch.len() - st });
+                                }
+                                if !clips.is_empty() { track.clips = clips; }
+                            }
+                            self.dirty = true;
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Resample Track to Project Rate").clicked() {
+                        if let Some(id) = self.selected_track {
+                            self.snapshot();
+                            let target = self.project.sample_rate;
+                            if let Some(track) = self.project.track_mut(id) {
+                                if track.sample_rate != target && track.sample_rate > 0 {
+                                    let ratio = track.sample_rate as f64 / target as f64;
+                                    for ch in &mut track.channels {
+                                        *ch = dsp::resample(ch, ratio);
+                                    }
+                                    track.sample_rate = target;
+                                }
+                            }
+                            self.bump(id);
+                            self.dirty = true;
+                        }
                         ui.close_menu();
                     }
                     ui.separator();
@@ -2828,6 +3379,33 @@ impl RuAudacityApp {
                         }
                     }
                     ui.separator();
+                    ui.menu_button("Native Plug-ins (VST3/CLAP/LV2/LADSPA/VST2)", |ui| {
+                        if !self.host_scanned {
+                            if ui.button("Scan plug-in folders").clicked() {
+                                self.host_plugins = ruaudacity_plugin_host::list_plugins();
+                                self.host_scanned = true;
+                                self.status = format!("Found {} native plug-ins", self.host_plugins.len());
+                            }
+                        } else if self.host_plugins.is_empty() {
+                            ui.label("No native plug-ins found in standard folders.");
+                        } else {
+                            let plugins = self.host_plugins.clone();
+                            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                                for plugin in &plugins {
+                                    if ui.button(format!("[{}] {}", plugin.format.label(), plugin.name)).clicked() {
+                                        match ruaudacity_plugin_host::describe_plugin(plugin) {
+                                            Ok(described) => {
+                                                let values = described.parameters.iter().map(|p| p.default).collect();
+                                                self.dialog = Some(Dialog::PluginEffect(PluginEffectDialog { plugin: described, values }));
+                                            }
+                                            Err(e) => self.status = format!("Plug-in load failed: {e}"),
+                                        }
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        }
+                    });
                     if ui.button("Plugin Manager (CLAP/VST3/LV2)...").clicked() {
                         self.plugins = compat::scan_plugins();
                         self.dialog = Some(Dialog::Panel("Plugins"));
@@ -2925,7 +3503,7 @@ impl RuAudacityApp {
 }
 
 fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Response {
-    let size = egui::vec2(44.0, 38.0);
+    let size = egui::vec2(50.0, 44.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
     let fill = if active {
@@ -3034,7 +3612,7 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
     response
 }
 
-/// Audacity-style level meter: dB scale from -60 to 0, segmented
+/// Audacity-style level meter: dB scale from -54 to 0, segmented
 /// green/yellow/red bar. Unlit segments stay visible in dark shades so
 /// the scale reads even at idle.
 fn meter_bar(ui: &mut egui::Ui, label: &str, level: f32) {
@@ -3065,12 +3643,12 @@ fn meter_bar(ui: &mut egui::Ui, label: &str, level: f32) {
         } else {
             -90.0
         };
-        let lit_frac = ((level_db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let lit_frac = ((level_db + 54.0) / 54.0).clamp(0.0, 1.0);
         let segments = 48;
         let inner = rect.shrink(1.5);
         for i in 0..segments {
             let frac = i as f32 / segments as f32;
-            let seg_db = -60.0 + frac * 60.0;
+            let seg_db = -54.0 + frac * 54.0;
             let lit = frac < lit_frac;
             let color = if seg_db > -6.0 {
                 if lit {
@@ -3110,8 +3688,10 @@ fn meter_scale(ui: &mut egui::Ui) {
         let width = 190.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 11.0), egui::Sense::hover());
         let painter = ui.painter();
-        for db in [-60.0f32, -45.0, -30.0, -18.0, -12.0, -6.0, 0.0] {
-            let frac = (db + 60.0) / 60.0;
+        for db in [
+            -54.0f32, -48.0, -42.0, -36.0, -30.0, -24.0, -18.0, -12.0, -6.0, 0.0,
+        ] {
+            let frac = (db + 54.0) / 54.0;
             let x = rect.left() + frac * rect.width();
             painter.line_segment(
                 [
@@ -3120,7 +3700,7 @@ fn meter_scale(ui: &mut egui::Ui) {
                 ],
                 egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 120)),
             );
-            let align = if db == -60.0 {
+            let align = if db == -54.0 {
                 egui::Align2::LEFT_BOTTOM
             } else if db == 0.0 {
                 egui::Align2::RIGHT_BOTTOM
@@ -3217,25 +3797,18 @@ fn track_slider(
         let handle_x = rect.left() + frac * rect.width();
         let handle = egui::Rect::from_center_size(
             egui::pos2(handle_x, rect.center().y),
-            egui::vec2(9.0, 14.0),
+            egui::vec2(13.0, 13.0),
         );
         let handle_fill = if response.hovered() || response.dragged() {
             egui::Color32::from_rgb(215, 228, 248)
         } else {
             egui::Color32::from_rgb(240, 240, 240)
         };
-        painter.rect(
-            handle,
-            2.0,
+        painter.circle(
+            handle.center(),
+            6.5,
             handle_fill,
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 110, 110)),
-        );
-        painter.line_segment(
-            [
-                egui::pos2(handle_x, handle.top() + 2.0),
-                egui::pos2(handle_x, handle.bottom() - 2.0),
-            ],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)),
         );
         ui.label(egui::RichText::new(right).size(10.0));
     });
@@ -3243,12 +3816,212 @@ fn track_slider(
 }
 
 impl RuAudacityApp {
+    fn home_project_tabs(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("home_project_tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (home, label) in [(true, "Home"), (false, "Project")] {
+                    let active = self.show_home == home;
+                    let text = egui::RichText::new(label).size(14.0);
+                    let text = if active { text.strong() } else { text };
+                    let fill = if active {
+                        egui::Color32::from_rgb(232, 230, 250)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    let btn = egui::Button::new(text).fill(fill).frame(active);
+                    if ui.add_sized([72.0, 26.0], btn).clicked() {
+                        self.show_home = home;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("workspace_preset")
+                        .selected_text("Modern")
+                        .show_ui(ui, |ui| {
+                            let _ = ui.selectable_label(true, "Modern");
+                            let _ = ui.selectable_label(false, "Classic");
+                        });
+                    ui.label("Workspace");
+                    if ui
+                        .button("Share audio")
+                        .on_hover_text("Export audio (no cloud in ruAudacity)")
+                        .clicked()
+                    {
+                        self.open_file_dialog(FileMode::ExportMix);
+                    }
+                    if ui.button("Audio setup").clicked() {
+                        self.pref_category = 0;
+                        self.dialog = Some(Dialog::Panel("Preferences"));
+                    }
+                });
+            });
+        });
+    }
+
+    fn home_screen(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(220.0, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.add_space(18.0);
+                        ui.label(
+                            egui::RichText::new("  Cloud account")
+                                .size(14.0)
+                                .color(egui::Color32::from_rgb(140, 140, 140)),
+                        )
+                        .on_hover_text("Cloud is not available in ruAudacity");
+                        ui.add_space(14.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(210.0, 34.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, 0.0, egui::Color32::from_rgb(238, 236, 252));
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(rect.left_top(), egui::vec2(3.0, 34.0)),
+                            0.0,
+                            egui::Color32::from_rgb(130, 120, 220),
+                        );
+                        ui.painter().text(
+                            rect.left_center() + egui::vec2(34.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Project",
+                            egui::FontId::proportional(14.0),
+                            egui::Color32::from_rgb(30, 30, 30),
+                        );
+                    },
+                );
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Projects").size(30.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_sized(
+                                [220.0, 28.0],
+                                egui::TextEdit::singleline(&mut self.home_search)
+                                    .hint_text("Search"),
+                            );
+                        });
+                    });
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("New & recent").strong());
+                        ui.label(
+                            egui::RichText::new("Cloud projects")
+                                .color(egui::Color32::from_rgb(140, 140, 140)),
+                        );
+                        ui.label(
+                            egui::RichText::new("Cloud audio files")
+                                .color(egui::Color32::from_rgb(140, 140, 140)),
+                        );
+                    });
+                    ui.separator();
+                    ui.add_space(22.0);
+                    ui.horizontal_wrapped(|ui| {
+                        // New project card.
+                        ui.vertical(|ui| {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(220.0, 130.0),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().rect(
+                                rect,
+                                4.0,
+                                egui::Color32::WHITE,
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(205, 205, 205)),
+                            );
+                            let c = rect.center();
+                            let ink = egui::Color32::from_rgb(40, 40, 40);
+                            ui.painter().line_segment(
+                                [c + egui::vec2(-22.0, 0.0), c + egui::vec2(22.0, 0.0)],
+                                egui::Stroke::new(2.0_f32, ink),
+                            );
+                            ui.painter().line_segment(
+                                [c + egui::vec2(0.0, -22.0), c + egui::vec2(0.0, 22.0)],
+                                egui::Stroke::new(2.0_f32, ink),
+                            );
+                            if resp.on_hover_text("Create a new empty project").clicked() {
+                                self.snapshot();
+                                self.project = Project::default();
+                                self.project_path = None;
+                                self.selected_track = None;
+                                self.selection = None;
+                                self.playhead_frame = 0.0;
+                                self.peak_cache.clear();
+                                self.dirty = false;
+                                self.show_home = false;
+                                self.status = "New project".to_string();
+                            }
+                            ui.label("New project");
+                        });
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(220.0, 130.0),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().rect(
+                                rect,
+                                4.0,
+                                egui::Color32::WHITE,
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(205, 205, 205)),
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Demo",
+                                egui::FontId::proportional(22.0),
+                                egui::Color32::from_rgb(90, 80, 180),
+                            );
+                            if resp.on_hover_text("Load the demo project").clicked() {
+                                self.load_demo();
+                            }
+                            ui.label("Demo project");
+                        });
+                    });
+                    let recent: Vec<PathBuf> = self.recent.list().to_vec();
+                    if !recent.is_empty() {
+                        ui.add_space(18.0);
+                        ui.label(egui::RichText::new("Recent").strong());
+                        for path in recent.iter().take(8) {
+                            if ui.button(path.display().to_string()).clicked() {
+                                self.show_home = false;
+                                self.open_path(path);
+                            }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_sized([150.0, 32.0], egui::Button::new("Open other..."))
+                                .clicked()
+                            {
+                                self.show_home = false;
+                                self.open_file_dialog(FileMode::OpenAudio);
+                            }
+                            if ui
+                                .add_sized([150.0, 32.0], egui::Button::new("New"))
+                                .clicked()
+                            {
+                                self.snapshot();
+                                self.project = Project::default();
+                                self.show_home = false;
+                                self.status = "New project".to_string();
+                            }
+                        });
+                    });
+                });
+            });
+        });
+    }
+
     fn toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("transport_toolbar").show(ctx, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
                 if transport_button(ui, "pause", self.engine.is_paused())
-                    .on_hover_text("Pause")
+                    .on_hover_text("Pause (P)")
                     .clicked()
                 {
                     self.engine.pause();
@@ -3259,7 +4032,7 @@ impl RuAudacityApp {
                     };
                 }
                 if transport_button(ui, "play", self.engine.is_playing())
-                    .on_hover_text("Play")
+                    .on_hover_text("Play (Space)")
                     .clicked()
                 {
                     self.play();
@@ -3271,26 +4044,26 @@ impl RuAudacityApp {
                     self.stop();
                 }
                 if transport_button(ui, "skip_start", false)
-                    .on_hover_text("Skip to Start")
+                    .on_hover_text("Skip to Start (Home)")
                     .clicked()
                 {
                     self.playhead_frame = 0.0;
                     self.scroll_sec = 0.0;
                 }
                 if transport_button(ui, "skip_end", false)
-                    .on_hover_text("Skip to End")
+                    .on_hover_text("Skip to End (End)")
                     .clicked()
                 {
                     self.playhead_frame = self.project.total_frames() as f64;
                 }
                 if transport_button(ui, "record", self.engine.is_recording())
-                    .on_hover_text("Record")
+                    .on_hover_text("Record (R)")
                     .clicked()
                 {
                     self.toggle_record();
                 }
                 if transport_button(ui, "loop", self.loop_enabled)
-                    .on_hover_text("Loop Selection")
+                    .on_hover_text("Loop Play (Shift+Space)")
                     .clicked()
                 {
                     self.loop_enabled = !self.loop_enabled;
@@ -3301,56 +4074,175 @@ impl RuAudacityApp {
                     };
                 }
                 ui.separator();
+                // Tools grid, Audacity order: Selection, Envelope, Draw,
+                // Multi-tool, then zoom tools.
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                     ui.horizontal(|ui| {
-                        ui.label("Output:");
-                        ui.label(egui::RichText::new(&self.engine.output_name).small());
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Input:");
-                        ui.label(egui::RichText::new(&self.engine.input_name).small());
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    meter_scale(ui);
-                    meter_bar(ui, "L", self.meter_l);
-                    meter_bar(ui, "R", self.meter_r);
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Project Rate:");
-                        let mut rate = self.project.sample_rate;
-                        egui::ComboBox::from_id_salt("project_rate")
-                            .selected_text(format!("{rate} Hz"))
-                            .show_ui(ui, |ui| {
-                                for option in [
-                                    8_000u32, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200,
-                                    96_000,
-                                ] {
-                                    ui.selectable_value(&mut rate, option, format!("{option} Hz"));
-                                }
-                            });
-                        if rate != self.project.sample_rate {
-                            self.project.sample_rate = rate;
-                            self.dirty = true;
+                        for (mode, glyph) in [("Selection", "I"), ("Envelope", "~")] {
+                            let active = self.tool_mode == mode;
+                            if ui
+                                .add_sized([26.0, 20.0], egui::Button::new(glyph).selected(active))
+                                .on_hover_text(format!("{mode} Tool"))
+                                .clicked()
+                            {
+                                self.tool_mode = mode;
+                                self.show_envelopes = mode == "Envelope";
+                                self.status = format!("{mode} tool");
+                            }
                         }
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("Zoom In").clicked() {
+                        for (mode, glyph) in [("Draw", "/"), ("Multi", "*")] {
+                            let active = self.tool_mode == mode;
+                            if ui
+                                .add_sized([26.0, 20.0], egui::Button::new(glyph).selected(active))
+                                .on_hover_text(format!("{mode} Tool"))
+                                .clicked()
+                            {
+                                self.tool_mode = mode;
+                                self.show_envelopes = false;
+                                self.status = format!("{mode} tool");
+                            }
+                        }
+                    });
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([26.0, 20.0], egui::Button::new("+"))
+                            .on_hover_text("Zoom In (Ctrl+1)")
+                            .clicked()
+                        {
                             self.px_per_sec = (self.px_per_sec * 1.5).min(4000.0);
                         }
-                        if ui.button("Zoom Out").clicked() {
+                        if ui
+                            .add_sized([26.0, 20.0], egui::Button::new("-"))
+                            .on_hover_text("Zoom Out (Ctrl+3)")
+                            .clicked()
+                        {
                             self.px_per_sec = (self.px_per_sec / 1.5).max(2.0);
                         }
-                        if ui.button("Zoom Fit").clicked() {
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([26.0, 20.0], egui::Button::new("Fit"))
+                            .on_hover_text("Zoom Fit (Ctrl+F)")
+                            .clicked()
+                        {
                             self.zoom_fit(ui.available_width().max(600.0));
+                        }
+                        if ui
+                            .add_sized([26.0, 20.0], egui::Button::new("Sel"))
+                            .on_hover_text("Zoom to Selection")
+                            .clicked()
+                        {
+                            if let Some((a, b)) = self.selection_range() {
+                                let secs = (b - a) as f32 / self.project.sample_rate as f32;
+                                if secs > 0.0 {
+                                    self.px_per_sec = (600.0 / secs).clamp(2.0, 4000.0);
+                                    self.scroll_sec = a as f32 / self.project.sample_rate as f32;
+                                }
+                            }
                         }
                     });
                 });
+                ui.separator();
+                // Edit toolbar.
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Cut"))
+                            .on_hover_text("Cut (Ctrl+X)")
+                            .clicked()
+                        {
+                            self.do_cut();
+                        }
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Copy"))
+                            .on_hover_text("Copy (Ctrl+C)")
+                            .clicked()
+                        {
+                            self.do_copy();
+                        }
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Paste"))
+                            .on_hover_text("Paste (Ctrl+V)")
+                            .clicked()
+                        {
+                            self.do_paste();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Trim"))
+                            .on_hover_text("Trim Audio Outside Selection")
+                            .clicked()
+                        {
+                            self.do_trim();
+                        }
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Undo"))
+                            .on_hover_text("Undo (Ctrl+Z)")
+                            .clicked()
+                        {
+                            self.undo();
+                        }
+                        if ui
+                            .add_sized([30.0, 20.0], egui::Button::new("Redo"))
+                            .on_hover_text("Redo (Ctrl+Y)")
+                            .clicked()
+                        {
+                            self.redo();
+                        }
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    if ui
+                        .add_sized([92.0, 42.0], egui::Button::new("Audio Setup"))
+                        .on_hover_text("Audio device preferences")
+                        .clicked()
+                    {
+                        self.pref_category = 0;
+                        self.dialog = Some(Dialog::Panel("Preferences"));
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if ui
+                        .add_sized([104.0, 20.0], egui::Button::new("Share Audio"))
+                        .on_hover_text("Export audio (no cloud in ruAudacity)")
+                        .clicked()
+                    {
+                        self.open_file_dialog(FileMode::ExportMix);
+                    }
+                    if ui
+                        .add_sized([104.0, 20.0], egui::Button::new("Get Effects"))
+                        .on_hover_text("Plugin Manager")
+                        .clicked()
+                    {
+                        self.dialog = Some(Dialog::Panel("Plugins"));
+                    }
+                });
+                ui.separator();
+                // Recording (top) and playback (bottom) meters, -54..0.
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    meter_scale(ui);
+                    let rec = if self.engine.is_recording() {
+                        self.meter_l
+                    } else {
+                        0.0
+                    };
+                    meter_bar(ui, "R", rec);
+                    meter_bar(ui, "L", self.meter_l);
+                    let _ = self.meter_r;
+                });
             });
-            ui.add_space(4.0);
+            ui.add_space(3.0);
         });
     }
 
@@ -3362,22 +4254,134 @@ impl RuAudacityApp {
                 Some((a, b)) => (a as f64 / sr, b as f64 / sr),
                 None => (self.playhead_frame / sr, self.playhead_frame / sr),
             };
+            let clock = |sec: f64| {
+                let total = sec.max(0.0);
+                let h = (total / 3600.0) as u64;
+                let m = ((total / 60.0) as u64) % 60;
+                let s = (total as u64) % 60;
+                format!("{h:02} h {m:02} m {s:02} s")
+            };
+            let clock_ms = |sec: f64| {
+                let total = sec.max(0.0);
+                let h = (total / 3600.0) as u64;
+                let m = ((total / 60.0) as u64) % 60;
+                let s = total % 60.0;
+                format!("{h:02} h {m:02} m {s:06.3} s")
+            };
             ui.horizontal(|ui| {
-                ui.label("Selection Start:");
-                ui.monospace(fmt_time(start));
-                ui.label("End:");
-                ui.monospace(fmt_time(end));
-                ui.label("Length:");
-                ui.monospace(fmt_time(end - start));
-                ui.separator();
-                ui.label("Playhead:");
-                ui.monospace(fmt_time(self.playhead_frame / sr));
-                ui.separator();
-                ui.label(format!("Project Rate: {} Hz", self.project.sample_rate));
-                ui.label(format!("Tracks: {}", self.project.tracks.len()));
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Tempo").small());
+                    ui.add_sized(
+                        [52.0, 22.0],
+                        egui::DragValue::new(&mut self.tempo_bpm)
+                            .range(20.0..=300.0)
+                            .speed(1.0)
+                            .fixed_decimals(0),
+                    );
+                });
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Time Signature").small());
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [34.0, 22.0],
+                            egui::DragValue::new(&mut self.time_sig_num).range(1..=16),
+                        );
+                        ui.label("/");
+                        egui::ComboBox::from_id_salt("time_sig_den")
+                            .selected_text(self.time_sig_den.to_string())
+                            .width(44.0)
+                            .show_ui(ui, |ui| {
+                                for den in [2u32, 4, 8, 16] {
+                                    ui.selectable_value(
+                                        &mut self.time_sig_den,
+                                        den,
+                                        den.to_string(),
+                                    );
+                                }
+                            });
+                    });
+                });
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut self.prefs.snap_enabled, "Snap");
+                    let label = match self.snap_division {
+                        d if (d - 1.0).abs() < 0.001 => "1/1",
+                        d if (d - 0.5).abs() < 0.001 => "1/2",
+                        d if (d - 0.25).abs() < 0.001 => "1/4",
+                        d if (d - 0.125).abs() < 0.001 => "1/8",
+                        d if (d - 0.0625).abs() < 0.001 => "1/16",
+                        _ => "1/8",
+                    };
+                    egui::ComboBox::from_id_salt("snap_division")
+                        .selected_text(label)
+                        .width(72.0)
+                        .show_ui(ui, |ui| {
+                            for (value, name) in [
+                                (1.0, "1/1"),
+                                (0.5, "1/2"),
+                                (0.25, "1/4"),
+                                (0.125, "1/8"),
+                                (0.0625, "1/16"),
+                            ] {
+                                ui.selectable_value(&mut self.snap_division, value, name);
+                            }
+                        });
+                });
+                // Big dark time display.
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(196.0, 40.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 3.0, egui::Color32::from_rgb(28, 30, 44));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    clock(self.playhead_frame / sr),
+                    egui::FontId::monospace(24.0),
+                    egui::Color32::WHITE,
+                );
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Selection").small());
+                    ui.horizontal(|ui| {
+                        for value in [start, end] {
+                            let (r, _) = ui
+                                .allocate_exact_size(egui::vec2(150.0, 20.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(r, 2.0, egui::Color32::from_rgb(28, 30, 44));
+                            ui.painter().text(
+                                r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                clock_ms(value),
+                                egui::FontId::monospace(12.0),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                    });
+                });
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Play-at-speed").small());
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([30.0, 22.0], egui::Button::new("Play"))
+                            .on_hover_text("Play at selected speed")
+                            .clicked()
+                        {
+                            self.play();
+                        }
+                        ui.label("-");
+                        ui.add_sized(
+                            [110.0, 22.0],
+                            egui::Slider::new(&mut self.play_speed, 0.25..=2.0).show_value(false),
+                        );
+                        ui.label("+");
+                        ui.monospace(format!("{:.2}x", self.play_speed));
+                    });
+                });
             });
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&self.status).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("Actual Rate: {}", self.project.sample_rate));
+                });
             });
             ui.add_space(3.0);
         });
@@ -3402,230 +4406,276 @@ impl RuAudacityApp {
     }
 
     fn timeline(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let header_width = 180.0;
-            let total_width = ui.available_width();
-            let wave_width = (total_width - header_width).max(200.0);
-            let duration = self.project.duration_sec().max(10.0);
-            let visible_sec = wave_width / self.px_per_sec;
-            let max_scroll = (duration as f32 - visible_sec).max(0.0);
-            self.scroll_sec = self.scroll_sec.clamp(0.0, max_scroll.max(0.0) + 5.0);
-            let sr = self.project.sample_rate as f64;
-            let px_per_frame = self.px_per_sec as f64 / sr;
-            let scroll_frame = self.scroll_sec as f64 * sr;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(egui::Color32::from_rgb(52, 56, 72)))
+            .show(ctx, |ui| {
+                let header_width = 150.0;
+                let total_width = ui.available_width();
+                let wave_width = (total_width - header_width).max(200.0);
+                let duration = self.project.duration_sec().max(10.0);
+                let visible_sec = wave_width / self.px_per_sec;
+                let max_scroll = (duration as f32 - visible_sec).max(0.0);
+                self.scroll_sec = self.scroll_sec.clamp(0.0, max_scroll.max(0.0) + 5.0);
+                let sr = self.project.sample_rate as f64;
+                let px_per_frame = self.px_per_sec as f64 / sr;
+                let scroll_frame = self.scroll_sec as f64 * sr;
 
-            // Time ruler.
-            ui.horizontal(|ui| {
-                ui.allocate_exact_size(egui::vec2(header_width, 24.0), egui::Sense::hover());
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(wave_width, 24.0),
-                    egui::Sense::click_and_drag(),
-                );
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(232, 232, 232));
-                let step_sec = if self.px_per_sec > 400.0 {
-                    0.1
-                } else if self.px_per_sec > 120.0 {
-                    0.5
-                } else if self.px_per_sec > 40.0 {
-                    1.0
-                } else if self.px_per_sec > 12.0 {
-                    5.0
-                } else {
-                    10.0
-                };
-                let first = (self.scroll_sec as f64 / step_sec).floor() * step_sec;
-                let mut t = first;
-                while t < self.scroll_sec as f64 + visible_sec as f64 + step_sec {
-                    let x = rect.left()
-                        + ((t - self.scroll_sec as f64) * self.px_per_sec as f64) as f32;
-                    if x >= rect.left() && x <= rect.right() {
-                        painter.line_segment(
-                            [
-                                egui::pos2(x, rect.bottom() - 7.0),
-                                egui::pos2(x, rect.bottom()),
-                            ],
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 120)),
-                        );
-                        painter.text(
-                            egui::pos2(x + 3.0, rect.top() + 3.0),
-                            egui::Align2::LEFT_TOP,
-                            fmt_time(t),
-                            egui::FontId::proportional(10.0),
-                            egui::Color32::from_rgb(60, 60, 60),
-                        );
-                    }
-                    t += step_sec;
-                }
-                // Beat lines from the tempo map (time track).
-                {
-                    let mut tempo = ruaudacity_core::advanced::TempoMap::default();
-                    for point in &self.project.tempo_points {
-                        tempo.add_point(point.time_sec, point.bpm);
-                    }
-                    let end_sec = self.scroll_sec as f64 + visible_sec as f64;
-                    for beat in tempo.ruler_beat_positions(end_sec, 4) {
-                        if beat.time_sec < self.scroll_sec as f64 {
-                            continue;
-                        }
+                // Time ruler.
+                ui.horizontal(|ui| {
+                    let (hdr, _) = ui
+                        .allocate_exact_size(egui::vec2(header_width, 24.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(hdr, 0.0, egui::Color32::from_rgb(232, 232, 232));
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(wave_width, 24.0),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(232, 232, 232));
+                    let step_sec = if self.px_per_sec > 400.0 {
+                        0.1
+                    } else if self.px_per_sec > 120.0 {
+                        0.5
+                    } else if self.px_per_sec > 40.0 {
+                        1.0
+                    } else if self.px_per_sec > 12.0 {
+                        5.0
+                    } else {
+                        10.0
+                    };
+                    let first = (self.scroll_sec as f64 / step_sec).floor() * step_sec;
+                    let mut t = first;
+                    while t < self.scroll_sec as f64 + visible_sec as f64 + step_sec {
                         let x = rect.left()
-                            + ((beat.time_sec - self.scroll_sec as f64) * self.px_per_sec as f64)
-                                as f32;
+                            + ((t - self.scroll_sec as f64) * self.px_per_sec as f64) as f32;
                         if x >= rect.left() && x <= rect.right() {
                             painter.line_segment(
                                 [
-                                    egui::pos2(
-                                        x,
-                                        rect.bottom() - if beat.is_downbeat { 12.0 } else { 6.0 },
-                                    ),
+                                    egui::pos2(x, rect.bottom() - 7.0),
                                     egui::pos2(x, rect.bottom()),
                                 ],
-                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 90, 40)),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 120)),
+                            );
+                            painter.text(
+                                egui::pos2(x + 3.0, rect.top() + 3.0),
+                                egui::Align2::LEFT_TOP,
+                                if step_sec >= 1.0 {
+                                    format!("{t:.0}")
+                                } else {
+                                    format!("{t:.1}")
+                                },
+                                egui::FontId::proportional(10.0),
+                                egui::Color32::from_rgb(60, 60, 60),
                             );
                         }
+                        t += step_sec;
                     }
-                }
-                if response.clicked() || response.dragged() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let frame = scroll_frame + (pos.x - rect.left()) as f64 / px_per_frame;
-                        self.playhead_frame = self.snap_frame(frame.max(0.0) as usize) as f64;
-                    }
-                }
-            });
-
-            // Label track row, Audacity style: thin track with flag labels,
-            // shown only when labels exist. Adding is in the Tools menu
-            // (Add Label at Playhead, Ctrl+B).
-            if self.show_markers && !self.project.markers.is_empty() {
-                ui.horizontal(|ui| {
-                    let (panel, _) = ui
-                        .allocate_exact_size(egui::vec2(header_width, 20.0), egui::Sense::hover());
-                    let painter = ui.painter_at(panel);
-                    painter.rect(
-                        panel,
-                        0.0,
-                        egui::Color32::from_rgb(228, 228, 228),
-                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 170, 170)),
-                    );
-                    painter.text(
-                        egui::pos2(panel.left() + 6.0, panel.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "Labels",
-                        egui::FontId::proportional(11.0),
-                        egui::Color32::from_rgb(60, 60, 60),
-                    );
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(wave_width, 20.0), egui::Sense::hover());
-                    let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(252, 252, 250));
-                    painter.rect_stroke(
-                        rect,
-                        0.0,
-                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 190, 190)),
-                    );
-                    let markers = self.project.markers.clone();
-                    let mut jump_to: Option<f64> = None;
-                    for marker in &markers {
-                        let x = rect.left()
-                            + ((marker.time_sec - self.scroll_sec as f64) * self.px_per_sec as f64)
-                                as f32;
-                        if x < rect.left() - 80.0 || x > rect.right() {
-                            continue;
+                    // Beat lines from the tempo map (time track).
+                    {
+                        let mut tempo = ruaudacity_core::advanced::TempoMap::default();
+                        for point in &self.project.tempo_points {
+                            tempo.add_point(point.time_sec, point.bpm);
                         }
-                        painter.line_segment(
-                            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 120, 40)),
-                        );
-                        // Flag: small triangle plus bordered label tag.
+                        let end_sec = self.scroll_sec as f64 + visible_sec as f64;
+                        for beat in tempo.ruler_beat_positions(end_sec, 4) {
+                            if beat.time_sec < self.scroll_sec as f64 {
+                                continue;
+                            }
+                            let x = rect.left()
+                                + ((beat.time_sec - self.scroll_sec as f64)
+                                    * self.px_per_sec as f64)
+                                    as f32;
+                            if x >= rect.left() && x <= rect.right() {
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(
+                                            x,
+                                            rect.bottom()
+                                                - if beat.is_downbeat { 12.0 } else { 6.0 },
+                                        ),
+                                        egui::pos2(x, rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(
+                                        1.0_f32,
+                                        egui::Color32::from_rgb(170, 90, 40),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if response.clicked() || response.dragged() {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let frame = scroll_frame + (pos.x - rect.left()) as f64 / px_per_frame;
+                            self.playhead_frame = self.snap_frame(frame.max(0.0) as usize) as f64;
+                        }
+                    }
+                    // Green playhead triangle on the ruler, Audacity style.
+                    let ph_x =
+                        rect.left() + ((self.playhead_frame - scroll_frame) * px_per_frame) as f32;
+                    if ph_x >= rect.left() && ph_x <= rect.right() {
                         painter.add(egui::Shape::convex_polygon(
                             vec![
-                                egui::pos2(x, rect.top() + 2.0),
-                                egui::pos2(x + 7.0, rect.top() + 6.0),
-                                egui::pos2(x, rect.top() + 10.0),
+                                egui::pos2(ph_x - 6.0, rect.top() + 1.0),
+                                egui::pos2(ph_x + 6.0, rect.top() + 1.0),
+                                egui::pos2(ph_x, rect.top() + 11.0),
                             ],
-                            egui::Color32::from_rgb(200, 160, 60),
+                            egui::Color32::from_rgb(70, 170, 80),
                             egui::Stroke::NONE,
                         ));
-                        let tag_width = 14.0 + marker.label.len() as f32 * 6.0;
-                        let tag = egui::Rect::from_min_size(
-                            egui::pos2(x + 8.0, rect.top() + 2.0),
-                            egui::vec2(tag_width, 15.0),
+                        painter.line_segment(
+                            [
+                                egui::pos2(ph_x, rect.top() + 11.0),
+                                egui::pos2(ph_x, rect.bottom()),
+                            ],
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(40, 40, 40)),
                         );
+                    }
+                });
+
+                // Label track row, Audacity style: thin track with flag labels,
+                // shown only when labels exist. Adding is in the Tools menu
+                // (Add Label at Playhead, Ctrl+B).
+                if self.show_markers && !self.project.markers.is_empty() {
+                    ui.horizontal(|ui| {
+                        let (panel, _) = ui.allocate_exact_size(
+                            egui::vec2(header_width, 20.0),
+                            egui::Sense::hover(),
+                        );
+                        let painter = ui.painter_at(panel);
                         painter.rect(
-                            tag,
-                            2.0,
-                            egui::Color32::from_rgb(250, 243, 214),
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(180, 150, 80)),
+                            panel,
+                            0.0,
+                            egui::Color32::from_rgb(228, 228, 228),
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 170, 170)),
                         );
                         painter.text(
-                            egui::pos2(tag.left() + 5.0, tag.center().y),
+                            egui::pos2(panel.left() + 6.0, panel.center().y),
                             egui::Align2::LEFT_CENTER,
-                            &marker.label,
-                            egui::FontId::proportional(10.5),
-                            egui::Color32::from_rgb(90, 70, 20),
+                            "Labels",
+                            egui::FontId::proportional(11.0),
+                            egui::Color32::from_rgb(60, 60, 60),
                         );
-                        let hit = egui::Rect::from_min_max(
-                            egui::pos2(x, rect.top()),
-                            egui::pos2(tag.right(), rect.bottom()),
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(wave_width, 20.0),
+                            egui::Sense::hover(),
                         );
-                        if ui
-                            .interact(
-                                hit,
-                                ui.id().with(("label", marker.time_sec.to_bits())),
-                                egui::Sense::click(),
-                            )
-                            .on_hover_text("Jump to label")
-                            .clicked()
-                        {
-                            jump_to = Some(marker.time_sec);
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(252, 252, 250));
+                        painter.rect_stroke(
+                            rect,
+                            0.0,
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 190, 190)),
+                        );
+                        let markers = self.project.markers.clone();
+                        let mut jump_to: Option<f64> = None;
+                        for marker in &markers {
+                            let x = rect.left()
+                                + ((marker.time_sec - self.scroll_sec as f64)
+                                    * self.px_per_sec as f64)
+                                    as f32;
+                            if x < rect.left() - 80.0 || x > rect.right() {
+                                continue;
+                            }
+                            painter.line_segment(
+                                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 120, 40)),
+                            );
+                            // Flag: small triangle plus bordered label tag.
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![
+                                    egui::pos2(x, rect.top() + 2.0),
+                                    egui::pos2(x + 7.0, rect.top() + 6.0),
+                                    egui::pos2(x, rect.top() + 10.0),
+                                ],
+                                egui::Color32::from_rgb(200, 160, 60),
+                                egui::Stroke::NONE,
+                            ));
+                            let tag_width = 14.0 + marker.label.len() as f32 * 6.0;
+                            let tag = egui::Rect::from_min_size(
+                                egui::pos2(x + 8.0, rect.top() + 2.0),
+                                egui::vec2(tag_width, 15.0),
+                            );
+                            painter.rect(
+                                tag,
+                                2.0,
+                                egui::Color32::from_rgb(250, 243, 214),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(180, 150, 80)),
+                            );
+                            painter.text(
+                                egui::pos2(tag.left() + 5.0, tag.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &marker.label,
+                                egui::FontId::proportional(10.5),
+                                egui::Color32::from_rgb(90, 70, 20),
+                            );
+                            let hit = egui::Rect::from_min_max(
+                                egui::pos2(x, rect.top()),
+                                egui::pos2(tag.right(), rect.bottom()),
+                            );
+                            if ui
+                                .interact(
+                                    hit,
+                                    ui.id().with(("label", marker.time_sec.to_bits())),
+                                    egui::Sense::click(),
+                                )
+                                .on_hover_text("Jump to label")
+                                .clicked()
+                            {
+                                jump_to = Some(marker.time_sec);
+                            }
                         }
-                    }
-                    if let Some(t) = jump_to {
-                        self.playhead_frame = t * sr;
-                        self.scroll_sec = (t as f32 - 1.0).max(0.0);
-                    }
-                });
-            }
-
-            if self.project.tracks.is_empty() {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.heading("ruAudacity");
-                    ui.label("Import audio with Ctrl+O, record with the red button,");
-                    ui.label("generate a tone from the Generate menu, or load the demo project.");
-                    if ui.button("Load Demo Project").clicked() {
-                        self.load_demo();
-                    }
-                });
-            }
-
-            let track_ids: Vec<u64> = self.project.tracks.iter().map(|t| t.id).collect();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for track_id in track_ids {
-                        self.track_row(
-                            ui,
-                            track_id,
-                            header_width,
-                            wave_width,
-                            scroll_frame,
-                            px_per_frame,
-                        );
-                    }
-                });
-
-            // Horizontal scrollbar.
-            ui.horizontal(|ui| {
-                ui.allocate_exact_size(egui::vec2(header_width, 16.0), egui::Sense::hover());
-                let mut scroll = self.scroll_sec;
-                let slider = egui::Slider::new(&mut scroll, 0.0..=(max_scroll + 5.0).max(0.1))
-                    .show_value(false);
-                if ui.add_sized([wave_width, 16.0], slider).changed() {
-                    self.scroll_sec = scroll;
+                        if let Some(t) = jump_to {
+                            self.playhead_frame = t * sr;
+                            self.scroll_sec = (t as f32 - 1.0).max(0.0);
+                        }
+                    });
                 }
+
+                if self.project.tracks.is_empty() {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("ruAudacity")
+                                .size(22.0)
+                                .color(egui::Color32::WHITE),
+                        );
+                        ui.label("Import audio with Ctrl+O, record with the red button,");
+                        ui.label(
+                            "generate a tone from the Generate menu, or load the demo project.",
+                        );
+                        if ui.button("Load Demo Project").clicked() {
+                            self.load_demo();
+                        }
+                    });
+                }
+
+                let track_ids: Vec<u64> = self.project.tracks.iter().map(|t| t.id).collect();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for track_id in track_ids {
+                            self.track_row(
+                                ui,
+                                track_id,
+                                header_width,
+                                wave_width,
+                                scroll_frame,
+                                px_per_frame,
+                            );
+                        }
+                    });
+
+                // Horizontal scrollbar.
+                ui.horizontal(|ui| {
+                    ui.allocate_exact_size(egui::vec2(header_width, 16.0), egui::Sense::hover());
+                    let mut scroll = self.scroll_sec;
+                    let slider = egui::Slider::new(&mut scroll, 0.0..=(max_scroll + 5.0).max(0.1))
+                        .show_value(false);
+                    if ui.add_sized([wave_width, 16.0], slider).changed() {
+                        self.scroll_sec = scroll;
+                    }
+                });
             });
-        });
     }
 
     fn track_row(
@@ -3641,7 +4691,14 @@ impl RuAudacityApp {
             return;
         };
         let channels = track.channel_count().max(1);
-        let row_height = if channels > 1 { 150.0 } else { 124.0 };
+        let collapsed = self.collapsed_tracks.contains(&track_id);
+        let row_height = if collapsed {
+            44.0
+        } else if channels > 1 {
+            150.0
+        } else {
+            124.0
+        };
         let selected = self.selected_track == Some(track_id);
         ui.horizontal(|ui| {
             // Track control panel.
@@ -3651,9 +4708,9 @@ impl RuAudacityApp {
                 self.selected_track = Some(track_id);
             }
             let header_fill = if selected {
-                egui::Color32::from_rgb(205, 220, 242)
+                egui::Color32::from_rgb(214, 226, 244)
             } else {
-                egui::Color32::from_rgb(228, 228, 228)
+                egui::Color32::from_rgb(222, 229, 240)
             };
             ui.painter().rect(
                 header_rect,
@@ -3667,30 +4724,10 @@ impl RuAudacityApp {
                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
             );
             header_ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&track.name).strong().size(13.0));
-                let spacer = (header_width - 40.0 - track.name.len() as f32 * 7.5).max(4.0);
-                ui.add_space(spacer);
-                let (x_rect, x_resp) =
-                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-                let painter = ui.painter();
-                painter.rect(
-                    x_rect,
-                    2.0,
-                    if x_resp.hovered() {
-                        egui::Color32::from_rgb(245, 220, 220)
-                    } else {
-                        egui::Color32::from_rgb(246, 246, 246)
-                    },
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140)),
-                );
-                painter.text(
-                    x_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "x",
-                    egui::FontId::proportional(11.0),
-                    egui::Color32::from_rgb(60, 60, 60),
-                );
-                if x_resp.on_hover_text("Delete track").clicked() {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if ui.add_sized([16.0, 16.0], egui::Button::new("x").frame(false))
+                    .on_hover_text("Delete track").clicked()
+                {
                     self.snapshot();
                     self.project.remove_track(track_id);
                     if self.selected_track == Some(track_id) {
@@ -3698,16 +4735,50 @@ impl RuAudacityApp {
                     }
                     self.dirty = true;
                 }
+                ui.label(egui::RichText::new(&track.name).strong().size(12.0));
+                if ui.add_sized([16.0, 16.0],
+                    egui::Button::new(if collapsed { "v" } else { "^" }).frame(false))
+                    .on_hover_text("Collapse/expand track").clicked()
+                {
+                    if collapsed {
+                        self.collapsed_tracks.remove(&track_id);
+                    } else {
+                        self.collapsed_tracks.insert(track_id);
+                    }
+                }
+                ui.menu_button("...", |ui| {
+                    if ui.button("Duplicate Track").clicked() {
+                        self.snapshot();
+                        if let Some(t) = self.project.track(track_id).cloned() {
+                            let mut copy = t;
+                            copy.id = 0;
+                            copy.name = format!("{} copy", copy.name);
+                            self.project.add_track(copy);
+                        }
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button(if track.spectrogram { "Waveform View" } else { "Spectrogram View" }).clicked() {
+                        if let Some(t) = self.project.track_mut(track_id) {
+                            t.spectrogram = !t.spectrogram;
+                        }
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Effects...").clicked() {
+                        self.selected_track = Some(track_id);
+                        self.dialog = Some(Dialog::Panel("Realtime"));
+                        ui.close_menu();
+                    }
+                    if ui.button("Delete Track").clicked() {
+                        self.snapshot();
+                        self.project.remove_track(track_id);
+                        self.dirty = true;
+                        ui.close_menu();
+                    }
+                });
             });
-            header_ui.label(
-                egui::RichText::new(format!(
-                    "{} Hz, {}",
-                    track.sample_rate,
-                    if channels > 1 { "Stereo" } else { "Mono" }
-                ))
-                .small()
-                .color(egui::Color32::from_rgb(90, 90, 90)),
-            );
+            if !collapsed {
             header_ui.horizontal(|ui| {
                 if track_toggle(
                     ui,
@@ -3732,6 +4803,13 @@ impl RuAudacityApp {
                     self.dirty = true;
                 }
             });
+            if header_ui.add_sized([header_width - 12.0, 20.0],
+                egui::Button::new(format!("Effects ({})", track.realtime.len())))
+                .on_hover_text("Realtime effects stack").clicked()
+            {
+                self.selected_track = Some(track_id);
+                self.dialog = Some(Dialog::Panel("Realtime"));
+            }
             let mut gain = track.gain_db;
             if track_slider(&mut header_ui, &mut gain, -36.0..=36.0, "-", "+") {
                 if let Some(t) = self.project.track_mut(track_id) {
@@ -3746,18 +4824,16 @@ impl RuAudacityApp {
                 }
                 self.dirty = true;
             }
-            header_ui.horizontal(|ui| {
-                if ui.small_button(if track.spectrogram { "Waveform" } else { "Spectrogram" }).clicked() {
-                    if let Some(t) = self.project.track_mut(track_id) {
-                        t.spectrogram = !t.spectrogram;
-                    }
-                    self.dirty = true;
-                }
-                if ui.small_button(format!("FX ({})", track.realtime.len())).clicked() {
-                    self.selected_track = Some(track_id);
-                    self.dialog = Some(Dialog::Panel("Realtime"));
-                }
-            });
+            header_ui.label(
+                egui::RichText::new(format!(
+                    "{} Hz, {}",
+                    track.sample_rate,
+                    if channels > 1 { "Stereo" } else { "Mono" }
+                ))
+                .small()
+                .color(egui::Color32::from_rgb(90, 90, 90)),
+            );
+            }
 
             // Waveform.
             let (rect, response) = ui.allocate_exact_size(
@@ -3765,11 +4841,33 @@ impl RuAudacityApp {
                 egui::Sense::click_and_drag(),
             );
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(250, 250, 250));
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(232, 232, 248));
             painter.rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(180, 180, 180)),
+                egui::Stroke::new(
+                    if selected { 2.0_f32 } else { 1.0_f32 },
+                    if selected {
+                        egui::Color32::BLACK
+                    } else {
+                        egui::Color32::from_rgb(150, 150, 180)
+                    },
+                ),
+            );
+            // Clip title inside the clip, top-left, with ... at top-right.
+            painter.text(
+                egui::pos2(rect.left() + 34.0, rect.top() + 3.0),
+                egui::Align2::LEFT_TOP,
+                &track.name,
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_rgb(40, 40, 60),
+            );
+            painter.text(
+                egui::pos2(rect.right() - 8.0, rect.top() + 3.0),
+                egui::Align2::RIGHT_TOP,
+                "...",
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_rgb(40, 40, 60),
             );
             let frame_at_x =
                 |x: f32| -> f64 { scroll_frame + (x - rect.left()) as f64 / px_per_frame };
@@ -3963,8 +5061,8 @@ impl RuAudacityApp {
                 }
                 // One vertical line per pixel column: light blue peak
                 // span with a darker blue RMS span inside, Audacity style.
-                let peak_color = egui::Color32::from_rgb(150, 180, 228);
-                let rms_color = egui::Color32::from_rgb(55, 95, 175);
+                let peak_color = egui::Color32::from_rgb(110, 110, 215);
+                let rms_color = egui::Color32::from_rgb(85, 85, 195);
                 let mut x = rect.left();
                 while x < rect.right() {
                     let frame_start = frame_at_x(x) - track.offset_frames as f64;
@@ -4370,7 +5468,7 @@ impl RuAudacityApp {
                 }
                 "Plugins" => {
                     ui.label("CLAP, VST3, LV2, LADSPA and VST2 plug-ins discovered in standard folders.");
-                    ui.label("Discovery and parameter metadata work; native hosting is not implemented yet and processing reports that honestly instead of faking audio.");
+                    ui.label("Native hosting processes audio in-process for VST3, CLAP, LV2, LADSPA and VST2. Audio Unit is macOS-only and Vamp is analysis-only; both report honestly instead of faking audio.");
                     if ui.button("Rescan").clicked() {
                         self.plugins = compat::scan_plugins();
                     }
@@ -4930,6 +6028,8 @@ impl RuAudacityApp {
                     FileMode::SaveMidi => "Export MIDI",
                     FileMode::MacroLoad => "Load Macro",
                     FileMode::MacroSave => "Save Macro",
+                    FileMode::ImportRaw => "Import Raw Data (16-bit LE stereo, project rate)",
+                    FileMode::ExportSelection => "Export Selection",
                 };
                 let mut confirm = false;
                 let mut cancel = false;
@@ -5021,7 +6121,10 @@ impl RuAudacityApp {
                         });
                         if matches!(
                             file.mode,
-                            FileMode::ExportMix | FileMode::ExportTrack | FileMode::ExportMultiple
+                            FileMode::ExportMix
+                                | FileMode::ExportTrack
+                                | FileMode::ExportMultiple
+                                | FileMode::ExportSelection
                         ) {
                             ui.label("Format follows the extension: .wav .mp3 .flac .ogg .aiff");
                             ui.horizontal(|ui| {
@@ -5051,7 +6154,9 @@ impl RuAudacityApp {
                         }
                         ui.horizontal(|ui| {
                             let confirm_label = match file.mode {
-                                FileMode::OpenAudio | FileMode::OpenProject => "Open",
+                                FileMode::OpenAudio
+                                | FileMode::OpenProject
+                                | FileMode::ImportRaw => "Open",
                                 FileMode::SaveProject => "Save",
                                 _ => "Export",
                             };
@@ -5089,6 +6194,8 @@ impl RuAudacityApp {
                                 Err(e) => self.status = e,
                             }
                         }
+                        FileMode::ImportRaw => self.import_raw(&path),
+                        FileMode::ExportSelection => self.export_selection_to(&path),
                         FileMode::MacroLoad => match Macro::load_from_path(&path) {
                             Ok(mac) => {
                                 self.macro_text = mac.to_text();
@@ -5100,6 +6207,75 @@ impl RuAudacityApp {
                     }
                 } else if !cancel {
                     reopen = Some(Dialog::File(file));
+                }
+            }
+            Dialog::PluginEffect(mut plugin_dialog) => {
+                let mut apply = false;
+                let mut cancel = false;
+                let mut add_realtime = false;
+                egui::Window::new(format!(
+                    "[{}] {}",
+                    plugin_dialog.plugin.format.label(),
+                    plugin_dialog.plugin.name
+                ))
+                .collapsible(false)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.label(plugin_dialog.plugin.path.display().to_string());
+                    if plugin_dialog.plugin.parameters.is_empty() {
+                        ui.label("This plug-in exposes no parameters.");
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .show(ui, |ui| {
+                            for (param, value) in plugin_dialog
+                                .plugin
+                                .parameters
+                                .iter()
+                                .zip(plugin_dialog.values.iter_mut())
+                            {
+                                let label = if param.units.is_empty() {
+                                    param.name.clone()
+                                } else {
+                                    format!("{} ({})", param.name, param.units)
+                                };
+                                ui.add(egui::Slider::new(value, param.min..=param.max).text(label));
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply to Selection").clicked() {
+                            apply = true;
+                        }
+                        if ui.button("Add to Realtime Stack").clicked() {
+                            add_realtime = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                if apply {
+                    self.apply_plugin_dialog(&plugin_dialog);
+                } else if add_realtime {
+                    if let Some(id) = self.selected_track {
+                        self.snapshot_named("Add Realtime Plug-in");
+                        if let Some(track) = self.project.track_mut(id) {
+                            track.realtime.push(RealtimeSlot {
+                                name: format!("Plugin: {}", plugin_dialog.plugin.name),
+                                params: plugin_dialog.values.iter().map(|v| *v as f32).collect(),
+                                bypass: false,
+                            });
+                        }
+                        self.dirty = true;
+                        self.status = format!(
+                            "Added {} to realtime stack (bypass in Effects panel)",
+                            plugin_dialog.plugin.name
+                        );
+                    } else {
+                        self.status = "Select a track first".to_string();
+                    }
+                } else if !cancel {
+                    reopen = Some(Dialog::PluginEffect(plugin_dialog));
                 }
             }
             Dialog::Panel(panel) => {
