@@ -1,7 +1,7 @@
 # ruAudacity 1.0.0 release notes
 
 Suggested repository description (one line):
-"ruAudacity: a lightweight independent Rust reimplementation of the Audacity workflow, one native binary, about 9.8x smaller download than Audacity on Linux."
+"ruAudacity: a lightweight independent Rust reimplementation of the Audacity workflow, one native binary, about 9.6x smaller download than Audacity on Linux."
 
 ## What is ruAudacity?
 
@@ -19,6 +19,10 @@ ruAudacity contains no Audacity code, icons, or artwork. It is not
 affiliated with Audacity or Muse Group. Audacity is a trademark of
 Muse Group.
 
+The ruAudacity logo, a lavender badge with a purple waveform and an
+orange Rust dot, now ships in the README, the application window and
+About dialog, and as the Windows executable icon.
+
 ## How much lighter?
 
 Measured on 2026-12-23; full methodology, raw byte counts, sources,
@@ -26,13 +30,13 @@ and caveats are in [BENCHMARKS.md](BENCHMARKS.md). The short version:
 
 | Linux x86_64 download | Size |
 | --- | ---: |
-| ruAudacity 1.0.0 (`ruAudacity-1.0.0-linux-x86_64.tar.gz`) | 7,514,609 bytes (7.51 MB) |
+| ruAudacity 1.0.0 (`ruAudacity-1.0.0-linux-x86_64.tar.gz`) | 7,704,943 bytes (7.70 MB) |
 | Audacity 4.0.2 (`audacity-linux-4.0.2-x86_64.AppImage`, official release) | 73,726,456 bytes (73.73 MB) |
 
-73,726,456 / 7,514,609 = 9.82, so the ruAudacity Linux
-download is **about 9.8 times smaller than the Audacity 4.0.2
-Linux download**. The unpacked ruAudacity binary is 16,454,152
-bytes (16.45 MB). There is no installer and no bundled runtime;
+73,726,456 / 7,704,943 = 9.57, so the ruAudacity Linux
+download is **about 9.6 times smaller than the Audacity 4.0.2
+Linux download**. The unpacked ruAudacity binary is 16,500,744
+bytes (16.50 MB). There is no installer and no bundled runtime;
 the one binary is the whole program.
 
 Runtime, measured for both under identical conditions on one Linux VM

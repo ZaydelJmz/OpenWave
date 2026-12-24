@@ -18,9 +18,9 @@ margin.
 
 ## Headline result
 
-**The ruAudacity 1.0.0 Linux x86_64 download is about 9.8 times
+**The ruAudacity 1.0.0 Linux x86_64 download is about 9.6 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,514,609 bytes against 73,726,456 bytes; 7,514,609 / 73,726,456 =
+(7,704,943 bytes against 73,726,456 bytes; 7,704,943 / 73,726,456 =
 10.2% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
@@ -37,8 +37,8 @@ Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
-| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,454,152 | 16.45 | 15.69 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,514,609 | 7.51 | 7.16 |
+| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,500,744 | 16.50 | 15.74 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,704,943 | 7.70 | 7.35 |
 | Source archive `ruAudacity-1.0.0-source.zip` | 564,070 | 0.56 | 0.53 |
 
 The release profile is defined in the workspace `Cargo.toml`:
@@ -83,7 +83,7 @@ by the GitHub API for the official release, accessed 2026-12-23:
 | --- | ---: | ---: | ---: |
 | `audacity-linux-4.0.2-x86_64.AppImage` | 73,726,456 | 73.73 | 70.31 |
 | `audacity-linux-4.0.2-aarch64.AppImage` | 70,670,856 | 70.67 | 67.40 |
-| `audacity-win-4.0.2-x86_64.msi` | 49,823,744 | 49.82 | 47.52 |
+| `audacity-win-4.0.2-x86_64.msi` | 49,823,744 | 49.57 | 47.52 |
 | `audacity-win-4.0.2-x86_64.7z` (portable) | 44,336,109 | 44.34 | 42.28 |
 | `audacity-win-4.0.2-arm64.msi` | 38,240,256 | 38.24 | 36.47 |
 | `audacity-win-4.0.2-arm64.7z` (portable) | 32,843,241 | 32.84 | 31.32 |
@@ -105,8 +105,8 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,514,609 B | 73,726,456 B | 73,726,456 / 7,514,609 = 9.82 | **9.8x smaller download** |
-| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,454,152 B | 73,726,456 B | 73,726,456 / 16,454,152 = 4.48 | 4.5x smaller executable |
+| Linux x86_64 download: tar.gz vs AppImage | 7,704,943 B | 73,726,456 B | 73,726,456 / 7,704,943 = 9.57 | **9.6x smaller download** |
+| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,500,744 B | 73,726,456 B | 73,726,456 / 16,500,744 = 4.47 | 4.5x smaller executable |
 | Source archive: zip vs tar.xz (see caveat) | 564,070 B | 190,743,760 B | 190,743,760 / 564,070 = 338.16 | 338x smaller source archive |
 
 Caveats, stated plainly:

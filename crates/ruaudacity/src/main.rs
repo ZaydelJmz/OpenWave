@@ -26,6 +26,25 @@ use ruaudacity_core::spectral::{self, NoiseProfile, NoiseReductionParams, Spectr
 use ruaudacity_core::{demo_project, edit, load_project, save_project};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo-256.png");
+
+fn decode_logo() -> Option<(Vec<u8>, u32, u32)> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(LOGO_PNG));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    Some((buf, info.width, info.height))
+}
+
+fn window_icon() -> Option<std::sync::Arc<egui::IconData>> {
+    let (rgba, width, height) = decode_logo()?;
+    Some(std::sync::Arc::new(egui::IconData {
+        rgba,
+        width,
+        height,
+    }))
+}
 
 /// Release builds use the Windows GUI subsystem so double-clicking the
 /// exe does not open a console window. CLI commands still need to print
@@ -303,6 +322,7 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ruAudacity")
+            .with_icon(window_icon().unwrap_or_default())
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
@@ -708,6 +728,7 @@ struct RuAudacityApp {
     host_plugins: Vec<ruaudacity_plugin_host::PluginInfo>,
     host_scanned: bool,
     last_title: String,
+    logo_texture: Option<egui::TextureHandle>,
 }
 
 impl Default for RuAudacityApp {
@@ -779,6 +800,7 @@ impl Default for RuAudacityApp {
             host_plugins: Vec::new(),
             host_scanned: false,
             last_title: String::new(),
+            logo_texture: None,
         }
     }
 }
@@ -5705,6 +5727,17 @@ impl RuAudacityApp {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
+        if self.logo_texture.is_none() {
+            if let Some((rgba, width, height)) = decode_logo() {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [width as usize, height as usize],
+                    &rgba,
+                );
+                self.logo_texture =
+                    Some(ctx.load_texture("ruaudacity-logo", image, egui::TextureOptions::LINEAR));
+            }
+        }
+        let logo_texture = self.logo_texture.clone();
         let mut keep_open = true;
         let mut reopen: Option<Dialog> = None;
         match dialog {
@@ -5713,6 +5746,11 @@ impl RuAudacityApp {
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        if let Some(texture) = &logo_texture {
+                            ui.vertical_centered(|ui| {
+                                ui.image((texture.id(), egui::vec2(96.0, 96.0)));
+                            });
+                        }
                         ui.heading("ruAudacity");
                         ui.label(format!("Version {VERSION}"));
                         ui.label("An independent Rust reimplementation of the Audacity workflow, by AunuCore.");

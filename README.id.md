@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" width="160" alt="ruAudacity logo"></p>
+
 # ruAudacity
 
 Versi 1.0.0, oleh AunuCore.
