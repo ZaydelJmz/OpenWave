@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio_engine;
 
 use std::collections::HashMap;
@@ -25,8 +27,50 @@ use ruaudacity_core::{demo_project, edit, load_project, save_project};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Release builds use the Windows GUI subsystem so double-clicking the
+/// exe does not open a console window. CLI commands still need to print
+/// when run from a terminal, so attach to the parent console first.
+/// Must run before any println!/eprintln! so std picks up the console
+/// handles. No-op on other platforms and in debug builds.
+fn attach_parent_console_for_cli(first_arg: Option<&str>) {
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        const CLI_COMMANDS: [&str; 11] = [
+            "--version",
+            "-V",
+            "version",
+            "--help",
+            "-h",
+            "help",
+            "info",
+            "convert",
+            "script",
+            "plugins",
+            "update-check",
+        ];
+        // "nyquist" and "demo" are CLI too; "--demo" is GUI.
+        let is_cli =
+            first_arg.is_some_and(|a| CLI_COMMANDS.contains(&a) || a == "nyquist" || a == "demo");
+        if is_cli {
+            // SAFETY: AttachConsole is a plain kernel32 call with a
+            // constant argument (ATTACH_PARENT_PROCESS = -1). Failure
+            // (no parent console) is harmless: output is discarded,
+            // same as any GUI-subsystem program.
+            unsafe {
+                extern "system" {
+                    fn AttachConsole(process_id: u32) -> i32;
+                }
+                AttachConsole(u32::MAX);
+            }
+        }
+    }
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    let _ = first_arg;
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    attach_parent_console_for_cli(args.first().map(String::as_str));
     if let Some(first) = args.first() {
         match first.as_str() {
             "--version" | "-V" | "version" => {

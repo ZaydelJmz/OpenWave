@@ -1006,6 +1006,7 @@ pub fn plugin_search_dirs() -> Vec<PathBuf> {
     push_env("LADSPA_PATH");
     push_env("VST_PATH");
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let home = std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(target_os = "linux")]
     {
