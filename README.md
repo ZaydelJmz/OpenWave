@@ -19,11 +19,18 @@ Group.
 
 The Linux download is 7.51 MB, about 9.8 times smaller than
 Audacity 4.0.2's 73.73 MB Linux x86_64 AppImage. The release binary itself
-is 16.45 MB. Every number behind that sentence, the method, the
-official sources, and the arithmetic are in docs/BENCHMARKS.md. Only
-comparable pairs are compared: download package against download package
-on the same platform. No startup or memory ratio is claimed, because
-those were not measured under identical conditions.
+is 16.45 MB.
+
+Runtime was measured for both programs under identical conditions
+(same VM, same virtual display, same 3-minute test file, fresh
+configuration each run). Median startup to the main window: 0.43 s
+against 3.34 s, about 7.7 times faster. RAM: 119 MiB idle and 182 MiB
+with the test file loaded, against 329 MiB and 428 MiB, roughly 2.4
+to 2.8 times less. The honest downside: ruAudacity's interface
+repaints continuously and uses about half a CPU core even when idle,
+where Audacity sits near zero. That is a known 1.0.0 issue. Every
+number, the full method, and the rows that could not be compared are
+in docs/BENCHMARKS.md.
 
 ## Features
 

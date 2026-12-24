@@ -3,10 +3,10 @@
 Measured, sourced numbers only. Every figure below states where it came
 from and how it was obtained, so anyone can reproduce it. Ratios are
 only computed between comparable pairs: a download against a download
-for the same platform, an executable against an executable, and a
-source archive against a source archive. No startup-time or memory
-claim is made in this document, because those have not been measured
-yet under controlled conditions (see "Not yet measured" below).
+for the same platform, an executable against an executable, a source
+archive against a source archive, and runtime rows measured for both
+programs under identical conditions (see "Runtime: startup, RAM, and
+CPU" below). Where ruAudacity loses, that is reported too.
 
 Measured on 2026-12-24 (Asia/Jakarta) on the final packaged
 ruAudacity 1.0.0 artifacts, after the UI, changelog-history, and
@@ -20,7 +20,7 @@ margin.
 
 **The ruAudacity 1.0.0 Linux x86_64 download is about 9.8 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,509,592 bytes against 73,726,456 bytes; 7,509,592 / 73,726,456 =
+(7,511,380 bytes against 73,726,456 bytes; 7,511,380 / 73,726,456 =
 10.2% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
@@ -38,8 +38,8 @@ Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
 | Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,450,696 | 16.45 | 15.69 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,509,592 | 7.51 | 7.16 |
-| Source archive `ruAudacity-1.0.0-source.zip` | 560,497 | 0.56 | 0.53 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,511,380 | 7.51 | 7.16 |
+| Source archive `ruAudacity-1.0.0-source.zip` | 562,595 | 0.56 | 0.53 |
 
 The release profile is defined in the workspace `Cargo.toml`:
 `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`.
@@ -105,9 +105,9 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,509,592 B | 73,726,456 B | 73,726,456 / 7,509,592 = 9.82 | **9.8x smaller download** |
+| Linux x86_64 download: tar.gz vs AppImage | 7,511,380 B | 73,726,456 B | 73,726,456 / 7,511,380 = 9.82 | **9.8x smaller download** |
 | Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,450,696 B | 73,726,456 B | 73,726,456 / 16,450,696 = 4.48 | 4.5x smaller executable |
-| Source archive: zip vs tar.xz (see caveat) | 560,497 B | 190,743,760 B | 190,743,760 / 560,497 = 340.31 | 340x smaller source archive |
+| Source archive: zip vs tar.xz (see caveat) | 562,595 B | 190,743,760 B | 190,743,760 / 562,595 = 339.04 | 339x smaller source archive |
 
 Caveats, stated plainly:
 
@@ -126,16 +126,76 @@ Caveats, stated plainly:
   1.0.0 does not yet do (plug-in GUI hosting, full Nyquist
   compatibility, cloud services, and more).
 
-## Not yet measured
+## Runtime: startup, RAM, and CPU
 
-Idle memory was measured for ruAudacity only: 232,416 KiB RSS from
-`ps -o rss` after 7 seconds under Xvfb with the demo project and a
-spectrogram view open, on 2026-12-23. Audacity was not run under the
-same conditions, and cold startup time was not measured for either
-program, so no startup or memory ratio is claimed. A fair comparison
-would launch both under the same virtual X server, time process start
-to a mapped main window, and read RSS after the window settles idle,
-repeating each measurement and reporting the median.
+Measured 2026-12-24 on one Linux VM (Ubuntu 24.04, 4 visible vCPUs on
+an AMD EPYC host, 8 GiB RAM, no audio device), both programs under the
+same Xvfb virtual display at 1280x800 with software OpenGL
+(`LIBGL_ALWAYS_SOFTWARE=1`). ruAudacity 1.0.0 release binary against
+the official Audacity 4.0.2 Linux x86_64 AppImage (73,726,456 bytes,
+size verified against the release), extracted and run via its AppRun.
+The VM lacks `libxkbcommon-x11` and `libEGL`, so both programs were
+given the same small `LD_LIBRARY_PATH` with those libraries; a normal
+desktop already has them.
+
+Method, identical for both:
+
+- Every run started with a fresh, empty `HOME` (config, cache, and
+  data directories empty). The one exception: Audacity was seeded
+  with `hasCompletedFirstLaunchSetup=true`, learned by clicking
+  through its real first-launch wizard once, so runs measure the
+  editor and not the setup dialog. ruAudacity opens on a Home screen,
+  so its Project tab was clicked before idle and loaded sampling,
+  matching Audacity's project view.
+- Startup: process launch to a mapped main window at least 1000x600,
+  detected by polling the X11 window tree every 50 ms. Three runs
+  each. The operating system page cache was warm after the first run,
+  so "cold" here means empty configuration, not cold disk.
+- RAM and CPU: summed over the whole process tree from `/proc`
+  (`VmRSS`, and utime+stime deltas), sampled every 0.5 s. CPU is
+  percent of one core, so 100% means one fully busy core. Idle is an
+  empty project after 5 s settle, sampled 30 s. Loaded is the same
+  test file open in both, after 10 s settle for waveform rendering,
+  sampled 30 s. One 30 s run each for idle and loaded.
+- Test file: 180.000 s stereo WAV, 44100 Hz, 16-bit, 31,752,044
+  bytes, synthesized chord progression with bass and noise hats,
+  peak exactly 0.5000 (-6.02 dB), RMS -18.72 dB.
+
+Results, medians in bold:
+
+| Row | ruAudacity 1.0.0 | Audacity 4.0.2 | Ratio |
+| --- | --- | --- | --- |
+| Startup to main window, 3 runs | 0.76, 0.43, 0.38 s, median **0.43 s** | 3.34, 2.28, 4.10 s, median **3.34 s** | **about 7.7x faster** (3.34 / 0.43) |
+| Idle editor RAM, RSS median (peak) | **121,664 KiB, 119 MiB** (same peak) | **337,086 KiB, 329 MiB** (peak 357,912 KiB) | **about 2.8x less RAM** |
+| Idle editor CPU, mean of 30 s (median) | 51.1% of one core (49.9%) | 4.3% of one core (0.0%) | **ruAudacity uses far more idle CPU** |
+| Loaded 3 min file RAM, RSS median (peak) | **186,312 KiB, 182 MiB** (same peak) | **438,348 KiB, 428 MiB** (peak 441,540 KiB) | **about 2.4x less RAM** |
+| Loaded CPU, mean of 30 s (median) | 53.6% of one core (55.8%) | 4.0% of one core (0.0%) | **ruAudacity uses far more CPU** |
+
+The honest summary: ruAudacity starts about 7.7 times faster and
+uses roughly 2.4 to 2.8 times less RAM, but its egui interface
+repaints continuously and burns about half a CPU core even when idle,
+where Audacity sits near zero. On a laptop that idle CPU costs
+battery. Fixing the repaint loop is a known 1.0.0 issue and a good
+first pull request. These numbers are from a shared VM with software
+rendering, so treat the ratios as indicative, not laboratory-grade;
+the RAM gap and the idle-CPU gap are both far larger than the noise.
+
+Rows attempted and not claimed:
+
+- Interaction (scripted Ctrl+1/Ctrl+3 zoom for 20 s): synthetic X11
+  key events zoomed Audacity (verified by screenshot, CPU mean 23.6%
+  of one core, RSS median 434,988 KiB) but were ignored by
+  ruAudacity's windowing library, so the row is not comparable and no
+  interaction ratio is claimed.
+- Spectrogram view: not automatable identically in both, skipped.
+- Processing: no comparable Audacity automation was available (no
+  script pipe in this build, GUI macro clicking not reliable), so
+  only ruAudacity was measured, non-comparatively. Headless
+  `ruaudacity convert` of the 180 s test WAV to MP3 took 62.6, 45.0,
+  and 46.4 s (median 46.4 s, about 3.9x realtime), peak RSS about
+  103,400 KiB, output 4,320,234 bytes. The pure-Rust MP3 encoder is
+  slow; that is a known 1.0.0 weakness, reported without an Audacity
+  number beside it.
 
 ## Reproduce it
 

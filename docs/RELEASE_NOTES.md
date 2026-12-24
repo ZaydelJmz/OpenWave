@@ -26,14 +26,24 @@ and caveats are in [BENCHMARKS.md](BENCHMARKS.md). The short version:
 
 | Linux x86_64 download | Size |
 | --- | ---: |
-| ruAudacity 1.0.0 (`ruAudacity-1.0.0-linux-x86_64.tar.gz`) | 7,509,592 bytes (7.51 MB) |
+| ruAudacity 1.0.0 (`ruAudacity-1.0.0-linux-x86_64.tar.gz`) | 7,511,380 bytes (7.51 MB) |
 | Audacity 4.0.2 (`audacity-linux-4.0.2-x86_64.AppImage`, official release) | 73,726,456 bytes (73.73 MB) |
 
-73,726,456 / 7,509,592 = 9.82, so the ruAudacity Linux
+73,726,456 / 7,511,380 = 9.82, so the ruAudacity Linux
 download is **about 9.8 times smaller than the Audacity 4.0.2
 Linux download**. The unpacked ruAudacity binary is 16,450,696
 bytes (16.45 MB). There is no installer and no bundled runtime;
 the one binary is the whole program.
+
+Runtime, measured for both under identical conditions on one Linux VM
+(same virtual display, same 3-minute test file, fresh configuration):
+median startup 0.43 s against 3.34 s (about 7.7x faster), RAM 119 MiB
+idle and 182 MiB loaded against 329 MiB and 428 MiB (about 2.4 to
+2.8x less). Known downside, reported plainly: the interface repaints
+continuously and uses about half a CPU core at idle, where Audacity
+sits near zero, and the pure-Rust MP3 encoder converts the 3-minute
+file in a median 46.4 s. Full method and raw runs are in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 Smaller does not mean more capable: Audacity is a far larger program
 built over 25 years, and the limitations section below is explicit
