@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Editor rebuilt to the classic reference layout measured from a
+  teardown recording: no Home/Project tab row in the editor (Home
+  screen unchanged, reachable via File > Home Screen), drawn
+  pictogram toolbar icons, clean track panel with view switching in
+  the `...` menu including multi-view, solid #6362d2 waveform on
+  #ebf2fe clips, #313343 empty slate, L/R meters, dark inset clock
+  and selection fields, white menu rows with blue highlight, and
+  smaller 11-12 px UI type.
+- Realtime Effects is now a left sidebar with a power toggle, track
+  name, Add effect menu by format (Built-in, VST, VST3, CLAP, LV2,
+  LADSPA, Get more effects), and a Master Effects stack that applies
+  to all tracks in playback and mix export. Project format is now
+  version 3; version 2 project files still load.
+
 ## 1.0.0, 2026-12-23
 
 First release of ruAudacity, an independent Rust reimplementation of the

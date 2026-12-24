@@ -79,8 +79,14 @@ pub struct Track {
     pub pan_envelope: Vec<(usize, f32)>,
     #[serde(default)]
     pub realtime: Vec<RealtimeSlot>,
+    /// Power toggle for this track's realtime stack (sidebar header).
+    #[serde(default = "default_true")]
+    pub realtime_enabled: bool,
     #[serde(default)]
     pub spectrogram: bool,
+    /// Waveform and spectrogram stacked in one track row.
+    #[serde(default)]
+    pub multi_view: bool,
     #[serde(default)]
     pub notes: Vec<NoteData>,
     #[serde(default)]
@@ -117,7 +123,9 @@ impl Track {
             gain_envelope: Vec::new(),
             pan_envelope: Vec::new(),
             realtime: Vec::new(),
+            realtime_enabled: true,
             spectrogram: false,
+            multi_view: false,
             notes: Vec::new(),
             kind: TrackKind::Wave,
         }
@@ -188,6 +196,16 @@ pub struct Project {
     pub metadata: MetadataData,
     #[serde(default)]
     pub tempo_points: Vec<TempoPoint>,
+    /// Master realtime effect stack, applied to the mixdown.
+    #[serde(default)]
+    pub master_realtime: Vec<RealtimeSlot>,
+    /// Power toggle for the master stack.
+    #[serde(default = "default_true")]
+    pub master_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Project {
@@ -209,6 +227,8 @@ impl Project {
                 time_sec: 0.0,
                 bpm: 120.0,
             }],
+            master_realtime: Vec::new(),
+            master_enabled: true,
         }
     }
 
@@ -278,6 +298,13 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!(p[0], (-0.5, 0.25));
         assert_eq!(p[1], (-0.1, 0.75));
+    }
+
+    #[test]
+    fn master_stack_defaults() {
+        let p = Project::new(44_100);
+        assert!(p.master_realtime.is_empty());
+        assert!(p.master_enabled);
     }
 
     #[test]

@@ -45,7 +45,7 @@ limits. Missing means not present in 1.0.0, with the reason stated.
 | au3/libraries/au3-track-selection, au3-time-frequency-selection | GUI selection | Implemented | Time selection plus spectrogram frequency selection |
 | au3/libraries/au3-wave-track-paint | GUI waveform painter, peak cache | Implemented | Blue waveform, peak and RMS per pixel column |
 | au3/libraries/au3-audio-io, au3-audio-devices, au3-mixer | audio_engine, core mix | Implemented | Mixdown with gain, pan law, mute, solo, envelopes, realtime stack |
-| au3/libraries/au3-effects, au3-realtime-effects | core effects, GUI stack | Partial | Destructive effects plus per-track realtime stack with add, remove, reorder, bypass, parameters, applied in playback and export. Realtime parameter ranges are generic sliders |
+| au3/libraries/au3-effects, au3-realtime-effects | core effects, GUI sidebar | Partial | Destructive effects plus per-track realtime stack and master stack in a left sidebar (power toggles, Add effect menu by format, add, remove, reorder, bypass, parameters), applied in playback and export, persisted in the project file. Realtime parameter ranges are generic sliders |
 | au3/libraries/au3-builtin-effects | core dsp, dsp_extra, effects2, spectral | Implemented | See effect inventory |
 | au3/libraries/au3-dynamic-range-processor | core compressor, effects2 | Partial | Compressor, Legacy Compressor, multiband compressor, limiter, lookahead limiter. Not a port of Audacity dynamics |
 | au3/libraries/au3-time-and-pitch, SoundTouch, SBSMS | core WSOLA | Partial | Basic pitch and tempo quality |
@@ -60,7 +60,7 @@ limits. Missing means not present in 1.0.0, with the reason stated.
 | au3/libraries/au3-tags | core metadata, GUI editor | Implemented | Title, artist, album, track, year, genre, comments; ID3 in MP3, Vorbis comments in FLAC and OGG |
 | au3/libraries/au3-snapping, au3-viewport, au3-screen-geometry | GUI snap guides | Implemented | Snap selection and playhead to labels, clip edges, zero crossings, toggle in View and Preferences |
 | au3/modules/scripting | core advanced script runner, CLI | Partial | `ruaudacity script <file>` plus Macros panel script box. No named-pipe scripting API |
-| au3/modules/track-ui | GUI track panels | Implemented | Name, close, mute, solo, gain, pan, spectrogram toggle, realtime FX button |
+| au3/modules/track-ui | GUI track panels | Implemented | Close, truncated name, collapse chevron, `...` menu with waveform/spectrogram/multi-view switching, Mute/Solo, full-width Effects button opening the realtime sidebar, round-thumb gain and pan sliders |
 
 ## Generate inventory
 
@@ -314,6 +314,32 @@ separate L/R playback channels; no horizontal scrollbar thumb above the
 bottom bar yet (scrolling works by wheel and drag). This is a close
 layout match, not pixel identity.
 
+Follow-up rebuild against a measured teardown catalogue of the
+classic editor at 1280x718 (2026-12-24): the Home/Project tab row and
+the right-side text buttons now appear on the Home screen only, so
+the editor is menu row, toolbar, ruler, tracks, bottom bar, status
+row; Home stays reachable via File > Home Screen. Toolbar tools,
+zoom, and edit grids use drawn pictogram icons (selection I-beam,
+envelope, pencil, multi-tool, magnifiers, scissors, copy, paste,
+trim, silence, undo/redo) with hover and pressed states; transport
+glyphs are black pause/stop, green play, gray skips, muted red
+record. Meters are L/R playback bars with mic/speaker pictograms and
+the -54..0 scale. The track panel is name row, Mute/Solo, Effects,
+gain and pan only, with view switching in the `...` menu including
+multi-view. The waveform is solid #6362d2 on a #ebf2fe clip with a
+1/0/-1 amplitude scale, clip title inside, black selected border,
+and #313343 empty slate, all sampled from the reference. Realtime
+Effects is a left sidebar with power toggle, track name, Add effect
+menu (Built-in, VST, VST3, CLAP, LV2, LADSPA, Get more effects
+opening the Plugin Manager), bypassable effect list, and a Master
+Effects section applied to the mixdown. The bottom bar uses dark
+inset clock and selection fields with white digits, and menu rows
+are white with a blue highlight at 11-12 px UI type. Remaining
+differences: pictograms and fonts are our own egui drawings, not
+Audacity artwork or Segoe; the label track row appears when markers
+exist; Draw and Multi tools still set mode without changing editing
+behavior; realtime parameter sliders use generic ranges.
+
 ## Changelog timeline: full Audacity history vs ruAudacity
 
 Audited 2026-12-23 against official release notes (audacityteam.org
@@ -512,7 +538,7 @@ Detailed per-version tables for 3.4–4.0.2 follow after this timeline.
 
 | Feature (my summary) | Status | Evidence in ruAudacity |
 | --- | --- | --- |
-| Master effects: an effect stack for the whole project | partial | Missing before (only per-track realtime stacks, `advanced::EffectStack`). Core added: `changelog_features::MasterEffects` (stack + bypass + output gain, `apply_channels`, `apply_interleaved_stereo`, `mixdown_with_master`), tested against plain `mix::mixdown`. GUI panel and persistence pending. |
+| Master effects: an effect stack for the whole project | implemented | Master stack in the Realtime Effects sidebar ("Applies to all tracks", power toggle, Add effect by format, bypass/reorder/remove/parameters), applied to the stereo mixdown in playback and every mix export, persisted in the project file (format v3; v2 files still load). Core `changelog_features::MasterEffects` also remains. |
 | New compressor and limiter, gain-reduction history in realtime use, factory presets | partial | Compressor, legacy compressor, multiband compressor, limiter, lookahead limiter already existed (`dsp::compressor`, `effects2::legacy_compressor/multiband_compressor/lookahead_limiter`). Core added: `compressor_gain_reduction_db`, `limiter_gain_reduction_db`, `compressor_presets`. Algorithm is ruAudacity's own, not a port; GR display UI pending. |
 | New light/dark themes, previous theme kept as Classic, custom themes | partial | Light, dark, high-contrast themes exist (`advanced::Theme`, GUI). No Classic theme and no user custom-theme loading. |
 | Performance improvements on large projects/screens | partial | Peak cache exists (`peaks.rs`, GUI cache). No comparative benchmark; PARITY.md does not claim parity here. |

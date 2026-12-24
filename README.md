@@ -19,9 +19,9 @@ Group.
 
 ## How much lighter
 
-The Linux download is 7.70 MB, about 9.6 times smaller than
+The Linux download is 7.73 MB, about 9.5 times smaller than
 Audacity 4.0.2's 73.73 MB Linux x86_64 AppImage. The release binary itself
-is 16.50 MB.
+is 16.56 MB.
 
 Runtime was measured for both programs under identical conditions
 (same VM, same virtual display, same 3-minute test file, fresh

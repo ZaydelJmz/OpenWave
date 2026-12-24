@@ -9,8 +9,9 @@ programs under identical conditions (see "Runtime: startup, RAM, and
 CPU" below). Where ruAudacity loses, that is reported too.
 
 Measured on 2026-12-24 (Asia/Jakarta) on the final packaged
-ruAudacity 1.0.0 artifacts, after the UI, changelog-history, and
-native plug-in hosting batch landed. Package byte counts are from
+ruAudacity 1.0.0 artifacts, after the classic-editor UI rebuild
+(pictogram toolbar, realtime sidebar with master stack), the
+changelog-history batch, and native plug-in hosting landed. Package byte counts are from
 the final archives; updating this document changes the archives by
 a few hundred bytes, so the counts are re-measured after the last
 documentation edit and may differ from a rebuilt archive by that
@@ -18,10 +19,10 @@ margin.
 
 ## Headline result
 
-**The ruAudacity 1.0.0 Linux x86_64 download is about 9.6 times
+**The ruAudacity 1.0.0 Linux x86_64 download is about 9.5 times
 smaller than the Audacity 4.0.2 Linux x86_64 download**
-(7,704,943 bytes against 73,726,456 bytes; 7,704,943 / 73,726,456 =
-10.2% of the size).
+(7,734,830 bytes against 73,726,456 bytes; 7,734,830 / 73,726,456 =
+10.5% of the size).
 
 That is a download-size comparison, not a claim that ruAudacity does
 everything Audacity does. Audacity is a much larger application built
@@ -37,9 +38,9 @@ Measured on 2026-12-24 with `stat -c '%n %s bytes' <file>`:
 
 | Artifact | Bytes | MB (10^6) | MiB (2^20) |
 | --- | ---: | ---: | ---: |
-| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,500,744 | 16.50 | 15.74 |
-| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,704,943 | 7.70 | 7.35 |
-| Source archive `ruAudacity-1.0.0-source.zip` | 564,070 | 0.56 | 0.53 |
+| Release binary `target/release/ruaudacity` (Linux x86_64, stripped, thin LTO) | 16,556,296 | 16.56 | 15.79 |
+| Linux x86_64 download `ruAudacity-1.0.0-linux-x86_64.tar.gz` | 7,734,830 | 7.73 | 7.38 |
+| Source archive `ruAudacity-1.0.0-source.zip` | 719,087 | 0.72 | 0.69 |
 
 The release profile is defined in the workspace `Cargo.toml`:
 `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`.
@@ -53,18 +54,18 @@ comments, blank lines, and unit tests):
 
 | Crate | Rust files | Lines |
 | --- | ---: | ---: |
-| `crates/ruaudacity-core` | 21 | 15,733 |
+| `crates/ruaudacity-core` | 21 | 15,912 |
 | `crates/ruaudacity-plugin-host` | 7 | 3,385 |
-| `crates/ruaudacity` | 2 | 6,800 |
-| Total | 30 | 25,918 |
+| `crates/ruaudacity` | 2 | 7,945 |
+| Total | 30 | 27,242 |
 
 
 Dependencies, counted 2026-12-24 with
-`grep -c '^\[\[package\]\]' Cargo.lock`: 483 `[[package]]` entries in
+`grep -c '^\[\[package\]\]' Cargo.lock`: 487 `[[package]]` entries in
 `Cargo.lock`, of which 3 are the workspace crates themselves
 (`ruaudacity`, `ruaudacity-core`, `ruaudacity-plugin-host`), leaving
-480 external package entries covering 435 distinct crate names (some crates appear at more
-than one version). Most of these are transitive dependencies of the
+484 external package entries (some crates appear at more than one
+version). Most of these are transitive dependencies of the
 GUI (egui/eframe), audio device (cpal), and codec (symphonia) stacks;
 they are compiled into the single binary above, not shipped alongside
 it.
@@ -105,9 +106,9 @@ builds for them are packaged and measured.
 
 | Comparison (same kind, same platform where applicable) | ruAudacity 1.0.0 | Audacity 4.0.2 | Arithmetic | Result |
 | --- | ---: | ---: | --- | --- |
-| Linux x86_64 download: tar.gz vs AppImage | 7,704,943 B | 73,726,456 B | 73,726,456 / 7,704,943 = 9.57 | **9.6x smaller download** |
-| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,500,744 B | 73,726,456 B | 73,726,456 / 16,500,744 = 4.47 | 4.5x smaller executable |
-| Source archive: zip vs tar.xz (see caveat) | 564,070 B | 190,743,760 B | 190,743,760 / 564,070 = 338.16 | 338x smaller source archive |
+| Linux x86_64 download: tar.gz vs AppImage | 7,734,830 B | 73,726,456 B | 73,726,456 / 7,734,830 = 9.53 | **9.5x smaller download** |
+| Linux x86_64 executable on disk: stripped binary vs AppImage file | 16,556,296 B | 73,726,456 B | 73,726,456 / 16,556,296 = 4.45 | 4.5x smaller executable |
+| Source archive: zip vs tar.xz (see caveat) | 719,087 B | 190,743,760 B | 190,743,760 / 719,087 = 265.26 | 265x smaller source archive |
 
 Caveats, stated plainly:
 

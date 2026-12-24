@@ -3,7 +3,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::generate::white_noise;
-use crate::model::{Marker, Project, Track};
+use crate::model::{
+    ClipData, Marker, MetadataData, NoteData, Project, RealtimeSlot, TempoPoint, Track, TrackKind,
+};
 
 const MAGIC: &[u8; 8] = b"RUAUD001";
 
@@ -13,11 +15,91 @@ struct ProjectFile {
     project: Project,
 }
 
+/// Format version 2 layout, before the master realtime stack and the
+/// per-track realtime power / multi-view fields existed. bincode is
+/// not self-describing, so old files need their exact old layout to
+/// load; they are converted to the current model on open.
+#[derive(Serialize, Deserialize)]
+struct LegacyTrack {
+    id: u64,
+    name: String,
+    channels: Vec<Vec<f32>>,
+    sample_rate: u32,
+    gain_db: f32,
+    pan: f32,
+    mute: bool,
+    solo: bool,
+    offset_frames: usize,
+    clips: Vec<ClipData>,
+    gain_envelope: Vec<(usize, f32)>,
+    pan_envelope: Vec<(usize, f32)>,
+    realtime: Vec<RealtimeSlot>,
+    spectrogram: bool,
+    notes: Vec<NoteData>,
+    kind: TrackKind,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyProject {
+    name: String,
+    sample_rate: u32,
+    tracks: Vec<LegacyTrack>,
+    markers: Vec<Marker>,
+    next_track_id: u64,
+    metadata: MetadataData,
+    tempo_points: Vec<TempoPoint>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyProjectFile {
+    format_version: u32,
+    project: LegacyProject,
+}
+
+impl From<LegacyProject> for Project {
+    fn from(old: LegacyProject) -> Self {
+        Self {
+            name: old.name,
+            sample_rate: old.sample_rate,
+            tracks: old
+                .tracks
+                .into_iter()
+                .map(|t| Track {
+                    id: t.id,
+                    name: t.name,
+                    channels: t.channels,
+                    sample_rate: t.sample_rate,
+                    gain_db: t.gain_db,
+                    pan: t.pan,
+                    mute: t.mute,
+                    solo: t.solo,
+                    offset_frames: t.offset_frames,
+                    clips: t.clips,
+                    gain_envelope: t.gain_envelope,
+                    pan_envelope: t.pan_envelope,
+                    realtime: t.realtime,
+                    realtime_enabled: true,
+                    spectrogram: t.spectrogram,
+                    multi_view: false,
+                    notes: t.notes,
+                    kind: t.kind,
+                })
+                .collect(),
+            markers: old.markers,
+            next_track_id: old.next_track_id,
+            metadata: old.metadata,
+            tempo_points: old.tempo_points,
+            master_realtime: Vec::new(),
+            master_enabled: true,
+        }
+    }
+}
+
 /// Save a project in the native .ruaudacity format. Samples are stored
 /// inside the file, so a project is a single self-contained file.
 pub fn save_project(project: &Project, path: &Path) -> Result<(), String> {
     let file = ProjectFile {
-        format_version: 2,
+        format_version: 3,
         project: project.clone(),
     };
     let body = bincode::serialize(&file).map_err(|e| format!("Serialize failed: {e}"))?;
@@ -32,15 +114,26 @@ pub fn load_project(path: &Path) -> Result<Project, String> {
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         return Err("Not a ruAudacity project file".to_string());
     }
-    let file: ProjectFile = bincode::deserialize(&bytes[MAGIC.len()..])
-        .map_err(|e| format!("Project file is damaged: {e}"))?;
-    if file.format_version != 2 {
-        return Err(format!(
-            "Unsupported project format version {}",
-            file.format_version
-        ));
+    let body = &bytes[MAGIC.len()..];
+    // The format version is the first bincode field: a little-endian
+    // u32. Peek at it to pick the layout before deserializing.
+    if body.len() < 4 {
+        return Err("Project file is damaged: too short".to_string());
     }
-    Ok(file.project)
+    let version = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+    match version {
+        3 => {
+            let file: ProjectFile =
+                bincode::deserialize(body).map_err(|e| format!("Project file is damaged: {e}"))?;
+            Ok(file.project)
+        }
+        2 => {
+            let file: LegacyProjectFile =
+                bincode::deserialize(body).map_err(|e| format!("Project file is damaged: {e}"))?;
+            Ok(file.project.into())
+        }
+        other => Err(format!("Unsupported project format version {other}")),
+    }
 }
 
 /// A small synthesized multitrack demo: melody, bass, and noise hats.
@@ -170,6 +263,60 @@ mod tests {
         assert!(loaded.tracks[0].mute);
         assert!((loaded.tracks[1].pan + 0.5).abs() < 1e-6);
         assert_eq!(loaded.tracks[0].channels[0], project.tracks[0].channels[0]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn legacy_v2_project_loads_with_master_defaults() {
+        // A version 2 file, as written before the master stack
+        // existed, must still open with the new fields defaulted.
+        let legacy = LegacyProjectFile {
+            format_version: 2,
+            project: LegacyProject {
+                name: "Old".to_string(),
+                sample_rate: 44_100,
+                tracks: vec![LegacyTrack {
+                    id: 1,
+                    name: "Voice".to_string(),
+                    channels: vec![vec![0.1, -0.1]],
+                    sample_rate: 44_100,
+                    gain_db: 0.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    offset_frames: 0,
+                    clips: Vec::new(),
+                    gain_envelope: Vec::new(),
+                    pan_envelope: Vec::new(),
+                    realtime: vec![RealtimeSlot {
+                        name: "Reverb".to_string(),
+                        params: vec![0.6, 0.3],
+                        bypass: false,
+                    }],
+                    spectrogram: false,
+                    notes: Vec::new(),
+                    kind: TrackKind::Wave,
+                }],
+                markers: Vec::new(),
+                next_track_id: 2,
+                metadata: MetadataData::default(),
+                tempo_points: Vec::new(),
+            },
+        };
+        let path = std::env::temp_dir().join(format!(
+            "ruaudacity-test-{}-legacy.ruaudacity",
+            std::process::id()
+        ));
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&bincode::serialize(&legacy).unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = load_project(&path).unwrap();
+        assert_eq!(loaded.name, "Old");
+        assert_eq!(loaded.tracks[0].realtime.len(), 1);
+        assert!(loaded.tracks[0].realtime_enabled);
+        assert!(!loaded.tracks[0].multi_view);
+        assert!(loaded.master_realtime.is_empty());
+        assert!(loaded.master_enabled);
         std::fs::remove_file(&path).ok();
     }
 
