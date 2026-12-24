@@ -17,6 +17,8 @@ ruAudacity contains no Audacity code, icons, or artwork. It is not
 affiliated with Audacity or Muse Group. Audacity is a trademark of Muse
 Group.
 
+![ruAudacity editor](docs/screenshot.png)
+
 ## How much lighter
 
 The Linux download is 7.73 MB, about 9.5 times smaller than
