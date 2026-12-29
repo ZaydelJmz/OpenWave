@@ -1004,9 +1004,8 @@ impl Preferences {
                     prefs.recording.threshold_db = value.parse().map_err(|_| err("threshold_db"))?
                 }
                 "recording.latency_compensation_ms" => {
-                    prefs.recording.latency_compensation_ms = value
-                        .parse()
-                        .map_err(|_| err("latency_compensation_ms"))?
+                    prefs.recording.latency_compensation_ms =
+                        value.parse().map_err(|_| err("latency_compensation_ms"))?
                 }
                 "quality.default_sample_rate" => {
                     prefs.quality.default_sample_rate =

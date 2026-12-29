@@ -18,7 +18,7 @@
 
 > **Español**: **OpenWave** es un editor de audio multipista rápido, ligero y 100 % offline escrito en **Rust** (sin telemetría ni comprobaciones de red). Incluye grabación con overdub en vivo, mezcla y vista previa en tiempo real, reducción de ruido por IA (RNNoise) sin internet, modo oscuro y atajos clásicos estilo Audacity.
 >
-> **Upstream & License**: OpenWave is an enhanced, stability-focused fork based on [ruAudacity](https://github.com/AunuCore/ruAudacity) by AunuCore, licensed under **GPL-3.0-or-later**. Full source code is included in every release (`OpenWave-<version>-source.zip`). OpenWave is not affiliated with Audacity or Muse Group.
+> **Credits & License**: **OpenWave** is developed and maintained by [**ZaydelJmz**](https://github.com/ZaydelJmz/OpenWave). It is an enhanced, stability-focused fork based on [ruAudacity](https://github.com/AunuCore/ruAudacity) by AunuCore, licensed under **GPL-3.0-or-later**. Full source code is included in every release (`OpenWave-<version>-source.zip`). OpenWave is not affiliated with Audacity or Muse Group.
 
 ---
 
@@ -181,6 +181,7 @@ git push origin v1.0.0
 
 - Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE).
 - Source code is distributed openly alongside every release under the terms of the GPL-3.0 license.
+- Maintained by [**ZaydelJmz**](https://github.com/ZaydelJmz/OpenWave) (`OpenWave`).
 - Originally based on [ruAudacity](https://github.com/AunuCore/ruAudacity) by AunuCore.
 - See [CHANGELOG.md](CHANGELOG.md) for the full list of fixes and features added in OpenWave.
 - *Audacity is a trademark of Muse Group. OpenWave is an independent project and is not affiliated with Audacity or Muse Group.*

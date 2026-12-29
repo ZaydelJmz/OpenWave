@@ -2,7 +2,7 @@
 
 ## OpenWave 1.0.0 — 2026-12-29
 
-OpenWave is an enhanced, stability-focused fork based on `AunuCore/ruAudacity` v1.0.0 (`GPL-3.0-or-later`).
+OpenWave is maintained by **ZaydelJmz** (`https://github.com/ZaydelJmz/OpenWave`) as an enhanced, stability-focused fork based on `AunuCore/ruAudacity` v1.0.0 (`GPL-3.0-or-later`).
 
 ### Added
 - **Branding & Cross-Platform Release Pipeline**: Rebranded UI, macOS bundle (`OpenWave.app`, `org.openwave.editor`), Windows executable metadata (`openwave.exe`), and GitHub Actions workflow publishing **macOS Universal (`arm64` + `x86_64`) DMG/ZIP**, **Windows `x86_64` ZIP**, **Linux `x86_64` tar.gz**, source archive, and `SHA256SUMS.txt`.

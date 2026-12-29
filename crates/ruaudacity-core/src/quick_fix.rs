@@ -218,7 +218,11 @@ pub fn apply_quick_fix(
     let sr = track.sample_rate;
 
     let run_spectral_auto = |track: &mut Track, r: FrameRange| {
-        let seg: Vec<Vec<f32>> = track.channels.iter().map(|c| c[r.0..r.1].to_vec()).collect();
+        let seg: Vec<Vec<f32>> = track
+            .channels
+            .iter()
+            .map(|c| c[r.0..r.1].to_vec())
+            .collect();
         if let Some(profile) = auto_noise_profile(&seg, sr) {
             let mut processed = seg;
             spectral::noise_reduction(
@@ -240,7 +244,11 @@ pub fn apply_quick_fix(
     };
 
     let run_ai_denoise = |track: &mut Track, r: FrameRange, strength: f32| {
-        let mut seg: Vec<Vec<f32>> = track.channels.iter().map(|c| c[r.0..r.1].to_vec()).collect();
+        let mut seg: Vec<Vec<f32>> = track
+            .channels
+            .iter()
+            .map(|c| c[r.0..r.1].to_vec())
+            .collect();
         ai_denoise_channels(&mut seg, sr, strength);
         for (ch, p) in track.channels.iter_mut().zip(seg.iter()) {
             let n = p.len().min(r.1 - r.0);
@@ -251,47 +259,53 @@ pub fn apply_quick_fix(
     // Safe loudness normalize using gated K-weighted LUFS so pauses and
     // room noise do not trigger huge gain boosts. Never boosts pure noise
     // (below -50 LUFS) and caps positive gain to `max_boost_db`.
-    let safe_lufs_normalize = |track: &mut Track, r: FrameRange, target_lufs: f32, max_boost_db: f32| {
-        let mut seg: Vec<Vec<f32>> = track.channels.iter().map(|c| c[r.0..r.1].to_vec()).collect();
-        let measured = spectral::measure_lufs_integrated(&seg, sr);
-        if !measured.is_finite() || measured < -50.0 {
-            return;
-        }
-        let ceiling_db = -1.0f32;
-        let peak = seg
-            .iter()
-            .flat_map(|c| c.iter())
-            .fold(0.0f32, |m, s| m.max(s.abs()));
-        let mut gain_db = (target_lufs - measured).min(max_boost_db);
-        if peak > 0.0 {
-            let max_gain_db = ceiling_db - dsp::gain_to_db(peak);
-            gain_db = gain_db.min(max_gain_db);
-        }
-        let gain = dsp::db_to_gain(gain_db);
-        for ch in &mut seg {
-            for s in ch.iter_mut() {
-                *s *= gain;
+    let safe_lufs_normalize =
+        |track: &mut Track, r: FrameRange, target_lufs: f32, max_boost_db: f32| {
+            let mut seg: Vec<Vec<f32>> = track
+                .channels
+                .iter()
+                .map(|c| c[r.0..r.1].to_vec())
+                .collect();
+            let measured = spectral::measure_lufs_integrated(&seg, sr);
+            if !measured.is_finite() || measured < -50.0 {
+                return;
             }
-        }
-        for (ch, p) in track.channels.iter_mut().zip(seg.iter()) {
-            let n = p.len().min(r.1 - r.0);
-            ch[r.0..r.0 + n].copy_from_slice(&p[..n]);
-        }
-    };
+            let ceiling_db = -1.0f32;
+            let peak = seg
+                .iter()
+                .flat_map(|c| c.iter())
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            let mut gain_db = (target_lufs - measured).min(max_boost_db);
+            if peak > 0.0 {
+                let max_gain_db = ceiling_db - dsp::gain_to_db(peak);
+                gain_db = gain_db.min(max_gain_db);
+            }
+            let gain = dsp::db_to_gain(gain_db);
+            for ch in &mut seg {
+                for s in ch.iter_mut() {
+                    *s *= gain;
+                }
+            }
+            for (ch, p) in track.channels.iter_mut().zip(seg.iter()) {
+                let n = p.len().min(r.1 - r.0);
+                ch[r.0..r.0 + n].copy_from_slice(&p[..n]);
+            }
+        };
 
-    let safe_peak_normalize = |track: &mut Track, r: FrameRange, target_db: f32, max_boost_db: f32| {
-        let peak = track
-            .channels
-            .iter()
-            .flat_map(|c| c[r.0..r.1].iter())
-            .fold(0.0f32, |m, s| m.max(s.abs()));
-        let peak_db = dsp::gain_to_db(peak.max(1e-9));
-        if peak_db < -48.0 {
-            return;
-        }
-        let gain_db = (target_db - peak_db).min(max_boost_db);
-        apply_effect(track, r, Effect::Amplify { db: gain_db });
-    };
+    let safe_peak_normalize =
+        |track: &mut Track, r: FrameRange, target_db: f32, max_boost_db: f32| {
+            let peak = track
+                .channels
+                .iter()
+                .flat_map(|c| c[r.0..r.1].iter())
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            let peak_db = dsp::gain_to_db(peak.max(1e-9));
+            if peak_db < -48.0 {
+                return;
+            }
+            let gain_db = (target_db - peak_db).min(max_boost_db);
+            apply_effect(track, r, Effect::Amplify { db: gain_db });
+        };
 
     let voice_comp = CompressorParams {
         threshold_db: -18.0,

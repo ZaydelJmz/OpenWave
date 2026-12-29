@@ -6,8 +6,8 @@ members = ["crates/ruaudacity-core", "crates/ruaudacity", "crates/ruaudacity-plu
 version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-authors = ["AunuCore"]
-repository = "https://github.com/AunuCore/ruAudacity"
+authors = ["ZaydelJmz", "AunuCore"]
+repository = "https://github.com/ZaydelJmz/OpenWave"
 
 [profile.release]
 opt-level = 3

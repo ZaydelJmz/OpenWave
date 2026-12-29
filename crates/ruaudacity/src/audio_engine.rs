@@ -142,7 +142,8 @@ mod macos_audio {
             m_element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
         };
         let mut data_size: u32 = 0;
-        let status = unsafe { AudioObjectGetPropertyDataSize(id, &addr, 0, null(), &mut data_size) };
+        let status =
+            unsafe { AudioObjectGetPropertyDataSize(id, &addr, 0, null(), &mut data_size) };
         if status != K_AUDIO_HARDWARE_NO_ERROR || data_size < mem::size_of::<u32>() as u32 {
             return false;
         }

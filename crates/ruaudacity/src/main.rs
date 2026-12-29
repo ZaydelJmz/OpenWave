@@ -350,8 +350,8 @@ fn main() {
 }
 
 fn print_help() {
-    println!("OpenWave {VERSION}");
-    println!("An independent Rust reimplementation of the Audacity workflow, by AunuCore.");
+    println!("OpenWave {VERSION} — maintained by ZaydelJmz.");
+    println!("Based on ruAudacity by AunuCore (GPL-3.0-or-later).");
     println!();
     println!("Usage:");
     println!("  ruaudacity                  Open the editor");
@@ -1513,13 +1513,8 @@ impl RuAudacityApp {
             && self.project.master_realtime.iter().any(|slot| !slot.bypass);
         if has_master_fx {
             let buffer = self.mix_rendered((0, 0));
-            self.engine.play_with_speed(
-                buffer,
-                self.project.sample_rate,
-                start_frame,
-                None,
-                1.0,
-            )
+            self.engine
+                .play_with_speed(buffer, self.project.sample_rate, start_frame, None, 1.0)
         } else {
             let project = self.rendered_project();
             let play_tracks: Vec<PlayTrack> = project
@@ -1537,8 +1532,13 @@ impl RuAudacityApp {
                     pan_envelope: t.pan_envelope,
                 })
                 .collect();
-            self.engine
-                .play_tracks(play_tracks, self.project.sample_rate, start_frame, None, 1.0)
+            self.engine.play_tracks(
+                play_tracks,
+                self.project.sample_rate,
+                start_frame,
+                None,
+                1.0,
+            )
         }
     }
 
@@ -1914,7 +1914,8 @@ impl RuAudacityApp {
             return;
         };
         let Some((sel_start, sel_end)) = self.selection_range() else {
-            self.status = "Select a range on the waveform first, then press Delete/Backspace".to_string();
+            self.status =
+                "Select a range on the waveform first, then press Delete/Backspace".to_string();
             return;
         };
         if sel_start == sel_end {
@@ -2044,17 +2045,19 @@ impl RuAudacityApp {
             self.status = "Select a track first to join clips".to_string();
             return;
         };
-        let has_multi = self
-            .project
-            .track(id)
-            .is_some_and(|t| t.clips.len() > 1);
+        let has_multi = self.project.track(id).is_some_and(|t| t.clips.len() > 1);
         if !has_multi {
             self.status = "Track has nothing to join (need 2+ clips)".to_string();
             return;
         }
         self.snapshot_named("Join Clips");
         if let Some(track) = self.project.track_mut(id) {
-            let start = track.clips.iter().map(|c| c.start_frames).min().unwrap_or(0);
+            let start = track
+                .clips
+                .iter()
+                .map(|c| c.start_frames)
+                .min()
+                .unwrap_or(0);
             let end = track
                 .clips
                 .iter()
@@ -2143,8 +2146,8 @@ impl RuAudacityApp {
                         },
                     );
                 } else {
-                    self.status = "Capture a noise profile first to preview Noise Reduction."
-                        .to_string();
+                    self.status =
+                        "Capture a noise profile first to preview Noise Reduction.".to_string();
                     return;
                 }
             }
@@ -2317,7 +2320,10 @@ impl RuAudacityApp {
             gain_envelope: Vec::new(),
             pan_envelope: Vec::new(),
         };
-        match self.engine.play_tracks(vec![preview_track], sr, 0, None, 1.0) {
+        match self
+            .engine
+            .play_tracks(vec![preview_track], sr, 0, None, 1.0)
+        {
             Ok(()) => {
                 self.status = format!(
                     "Previewing {kind} ({:.1} s) — project unchanged until you click Apply.",
@@ -3168,10 +3174,7 @@ impl RuAudacityApp {
     /// stack, track gain, gain/pan automation envelopes, and pan applied.
     /// Keeps mono tracks mono when centered, and promotes to stereo when
     /// panned off-center so exported stems match playback.
-    fn render_track_channels(
-        track: &Track,
-        range: (usize, usize),
-    ) -> Vec<Vec<f32>> {
+    fn render_track_channels(track: &Track, range: (usize, usize)) -> Vec<Vec<f32>> {
         let mut rendered = track.clone();
         if rendered.realtime_enabled {
             for slot in rendered.realtime.clone() {
@@ -3190,8 +3193,8 @@ impl RuAudacityApp {
         if rendered.channels.len() == 1 && !has_pan {
             let mut ch = Vec::with_capacity(len);
             for src in start..end {
-                let env_gain =
-                    ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src).unwrap_or(1.0);
+                let env_gain = ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src)
+                    .unwrap_or(1.0);
                 ch.push(rendered.channels[0][src] * base_gain * env_gain);
             }
             vec![ch]
@@ -3199,8 +3202,8 @@ impl RuAudacityApp {
             let mut left = Vec::with_capacity(len);
             let mut right = Vec::with_capacity(len);
             for src in start..end {
-                let env_gain =
-                    ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src).unwrap_or(1.0);
+                let env_gain = ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src)
+                    .unwrap_or(1.0);
                 let pan = ruaudacity_core::mix::envelope_value(&rendered.pan_envelope, src)
                     .unwrap_or(rendered.pan)
                     .clamp(-1.0, 1.0);
@@ -3810,9 +3813,9 @@ impl RuAudacityApp {
                 "P" => egui::Key::P,
                 _ => continue,
             };
-            let need_cmd = parts.iter().any(|p| {
-                p.eq_ignore_ascii_case("cmd") || p.eq_ignore_ascii_case("command")
-            });
+            let need_cmd = parts
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case("cmd") || p.eq_ignore_ascii_case("command"));
             let need_ctrl = parts.iter().any(|p| p.eq_ignore_ascii_case("ctrl"));
             let pressed = ctx.input(|i| {
                 let mod_ok = if need_cmd {
@@ -3881,8 +3884,14 @@ impl RuAudacityApp {
                 i.key_pressed(egui::Key::Home),
                 i.key_pressed(egui::Key::End),
                 i.modifiers.command && i.key_pressed(egui::Key::B),
-                !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::R),
-                !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::P),
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::R),
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::P),
                 i.modifiers.command && i.key_pressed(egui::Key::L),
                 i.modifiers.shift && i.key_pressed(egui::Key::Space),
                 i.modifiers.command && i.key_pressed(egui::Key::Num1),
@@ -6894,8 +6903,9 @@ impl RuAudacityApp {
                         i.pointer.hover_pos(),
                     )
                 });
-                let over_wave = hover_pos
-                    .is_some_and(|p| panel_rect.contains(p) && p.x > panel_rect.left() + header_width);
+                let over_wave = hover_pos.is_some_and(|p| {
+                    panel_rect.contains(p) && p.x > panel_rect.left() + header_width
+                });
                 if over_wave {
                     let cursor_x = hover_pos
                         .map(|p| (p.x - (panel_rect.left() + header_width)).max(0.0))
@@ -7057,9 +7067,11 @@ impl RuAudacityApp {
                     // Selection range highlight on the time ruler (Audacity style).
                     if let Some((sel_start, sel_end)) = self.selection_range() {
                         if sel_end > sel_start {
-                            let sx1 = (rect.left() + ((sel_start as f64 - scroll_frame) * px_per_frame) as f32)
+                            let sx1 = (rect.left()
+                                + ((sel_start as f64 - scroll_frame) * px_per_frame) as f32)
                                 .clamp(rect.left(), rect.right());
-                            let sx2 = (rect.left() + ((sel_end as f64 - scroll_frame) * px_per_frame) as f32)
+                            let sx2 = (rect.left()
+                                + ((sel_end as f64 - scroll_frame) * px_per_frame) as f32)
                                 .clamp(rect.left(), rect.right());
                             if sx2 > sx1 {
                                 painter.rect_filled(
@@ -7070,9 +7082,18 @@ impl RuAudacityApp {
                                     0.0,
                                     egui::Color32::from_rgba_unmultiplied(65, 140, 245, 120),
                                 );
-                                let edge = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(100, 185, 255));
-                                painter.line_segment([egui::pos2(sx1, rect.top()), egui::pos2(sx1, rect.bottom())], edge);
-                                painter.line_segment([egui::pos2(sx2, rect.top()), egui::pos2(sx2, rect.bottom())], edge);
+                                let edge = egui::Stroke::new(
+                                    2.0_f32,
+                                    egui::Color32::from_rgb(100, 185, 255),
+                                );
+                                painter.line_segment(
+                                    [egui::pos2(sx1, rect.top()), egui::pos2(sx1, rect.bottom())],
+                                    edge,
+                                );
+                                painter.line_segment(
+                                    [egui::pos2(sx2, rect.top()), egui::pos2(sx2, rect.bottom())],
+                                    edge,
+                                );
                             }
                         }
                     }
@@ -8305,7 +8326,11 @@ impl RuAudacityApp {
                 ui.allocate_exact_size(egui::vec2(header_width, row_h), egui::Sense::hover());
             let hp = ui.painter_at(hdr);
             hp.rect_filled(hdr, 0.0, egui::Color32::from_rgb(245, 224, 224));
-            hp.rect_stroke(hdr, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(210, 75, 75)));
+            hp.rect_stroke(
+                hdr,
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(210, 75, 75)),
+            );
             hp.circle_filled(
                 egui::pos2(hdr.left() + 18.0, hdr.top() + 20.0),
                 6.0,
@@ -8389,7 +8414,10 @@ impl RuAudacityApp {
             let ph_x = rect.left() + ((playhead_frame - scroll_frame) * px_per_frame) as f32;
             if ph_x >= rect.left() && ph_x <= rect.right() {
                 painter.line_segment(
-                    [egui::pos2(ph_x, rect.top()), egui::pos2(ph_x, rect.bottom())],
+                    [
+                        egui::pos2(ph_x, rect.top()),
+                        egui::pos2(ph_x, rect.bottom()),
+                    ],
                     egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 90, 90)),
                 );
             }
@@ -8982,9 +9010,7 @@ impl RuAudacityApp {
                     .show(ctx, |ui| {
                         ui.label(format!(
                             "\"{}\" already exists. Do you want to replace it?",
-                            path.file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("file")
+                            path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
                         ));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -9014,10 +9040,17 @@ impl RuAudacityApp {
                         }
                         ui.heading("OpenWave");
                         ui.label(format!("Version {VERSION}"));
-                        ui.label("Fast, offline multitrack audio editor for macOS, Windows, and Linux.");
-                        ui.label("Live overdub recording, real-time mix preview, offline RNNoise AI");
-                        ui.label("denoising, effects preview, WAV/MP3/FLAC/OGG/AIFF import & export.");
+                        ui.label(
+                            "Fast, offline multitrack audio editor for macOS, Windows, and Linux.",
+                        );
+                        ui.label(
+                            "Live overdub recording, real-time mix preview, offline RNNoise AI",
+                        );
+                        ui.label(
+                            "denoising, effects preview, WAV/MP3/FLAC/OGG/AIFF import & export.",
+                        );
                         ui.separator();
+                        ui.label("Maintained by ZaydelJmz (github.com/ZaydelJmz/OpenWave).");
                         ui.label("Based on ruAudacity by AunuCore (GPL-3.0-or-later).");
                         ui.label("OpenWave is not affiliated with Audacity or Muse Group.");
                         ui.label("Licensed under GPL-3.0-or-later.");
