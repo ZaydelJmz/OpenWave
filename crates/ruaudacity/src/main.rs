@@ -5903,15 +5903,14 @@ impl RuAudacityApp {
                     if transport_button(ui, "pause", self.engine.is_paused())
                         .on_hover_text("Pause (P)")
                         .clicked()
+                        && (self.engine.is_playing() || self.engine.is_paused())
                     {
-                        if self.engine.is_playing() || self.engine.is_paused() {
-                            self.engine.pause();
-                            self.status = if self.engine.is_paused() {
-                                "Paused.".into()
-                            } else {
-                                "Playing.".into()
-                            };
-                        }
+                        self.engine.pause();
+                        self.status = if self.engine.is_paused() {
+                            "Paused.".into()
+                        } else {
+                            "Playing.".into()
+                        };
                     }
                     if transport_button(ui, "play", self.engine.is_playing())
                         .on_hover_text("Play / Stop (Space)")
