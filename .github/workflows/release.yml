@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v1.0.0)
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - name: Build & Package Universal macOS app
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh --universal
+          mkdir -p out dmg_stage
+          ditto --norsrc dist/OpenWave.app dmg_stage/OpenWave.app
+          ln -s /Applications dmg_stage/Applications
+          cat > dmg_stage/README.txt <<'EOF'
+          OpenWave (macOS Universal: Apple Silicon + Intel)
+
+          1. Drag OpenWave.app to Applications.
+          2. If macOS warns about an unverified developer:
+             right-click > Open > Open, or run in Terminal:
+             xattr -cr /Applications/OpenWave.app
+          EOF
+          hdiutil create -volname "OpenWave" -srcfolder dmg_stage -ov -format UDZO "out/OpenWave-${VERSION}-macos-universal.dmg"
+          ditto -c -k --sequesterRsrc --keepParent dist/OpenWave.app "out/OpenWave-${VERSION}-macos-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: out/*
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build & Package Windows x86_64
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          cargo build --release
+          New-Item -ItemType Directory -Force out, pkg/OpenWave-$version-windows-x86_64/plugins, pkg/OpenWave-$version-windows-x86_64/assets | Out-Null
+          Copy-Item target/release/ruaudacity.exe pkg/OpenWave-$version-windows-x86_64/openwave.exe
+          Copy-Item README.md, CHANGELOG.md, LICENSE pkg/OpenWave-$version-windows-x86_64/
+          Copy-Item assets/logo.png, assets/logo-256.png, assets/icon.ico pkg/OpenWave-$version-windows-x86_64/assets/
+          Copy-Item plugins/*.ny pkg/OpenWave-$version-windows-x86_64/plugins/
+          Compress-Archive -Path pkg/OpenWave-$version-windows-x86_64 -DestinationPath "out/OpenWave-$version-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: out/*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ALSA development files
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Build & Package Linux x86_64
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          mkdir -p out "pkg/OpenWave-${VERSION}-linux-x86_64/plugins" "pkg/OpenWave-${VERSION}-linux-x86_64/assets"
+          cargo build --release
+          cp target/release/ruaudacity "pkg/OpenWave-${VERSION}-linux-x86_64/openwave"
+          cp README.md CHANGELOG.md LICENSE "pkg/OpenWave-${VERSION}-linux-x86_64/"
+          cp assets/logo.png assets/logo-256.png assets/icon.ico "pkg/OpenWave-${VERSION}-linux-x86_64/assets/"
+          cp plugins/*.ny "pkg/OpenWave-${VERSION}-linux-x86_64/plugins/"
+          tar czf "out/OpenWave-${VERSION}-linux-x86_64.tar.gz" -C pkg "OpenWave-${VERSION}-linux-x86_64"
+          git archive --format=zip --prefix="OpenWave-${VERSION}/" -o "out/OpenWave-${VERSION}-source.zip" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: out/*
+
+  publish:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          TAG="${{ inputs.tag || github.ref_name }}"
+          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "OpenWave ${TAG}" --generate-notes
+          gh release upload "$TAG" --repo "${{ github.repository }}" * --clobber
