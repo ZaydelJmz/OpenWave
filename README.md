@@ -1,173 +1,186 @@
-<p align="center"><img src="assets/logo.png" width="160" alt="ruAudacity logo"></p>
+<p align="center">
+  <img src="assets/logo-256.png" width="96" alt="OpenWave logo" />
+</p>
 
-# ruAudacity
+<h1 align="center">OpenWave</h1>
 
-Version 1.0.0, by AunuCore.
+<p align="center">
+  <strong>Fast, lightweight, 100% offline multitrack audio editor written in Rust.</strong><br/>
+  macOS (Apple Silicon &amp; Intel) · Windows (x86_64) · Linux (x86_64)
+</p>
 
-ruAudacity is an independent Rust reimplementation of the Audacity workflow:
-multitrack recording and editing, waveform and spectrogram timeline,
-selection editing, generate tools, process effects, analyze tools, macros,
-and project files, in one native desktop binary. Its feature set and
-interface were audited against the Audacity open-source project, version
-4.1.0 in development, commit fe3b398a2bce240b02d5a8fc5d0090852f99d1a5,
-audited on 2026-12-23. See docs/PARITY.md for the module by module audit
-matrix.
+<p align="center">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white" />
+  <img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" />
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" />
+  <img alt="Offline" src="https://img.shields.io/badge/telemetry-none%20%2F%20100%25%20offline-success" />
+</p>
 
-ruAudacity contains no Audacity code, icons, or artwork. It is not
-affiliated with Audacity or Muse Group. Audacity is a trademark of Muse
-Group.
+> **Español**: **OpenWave** es un editor de audio multipista rápido, ligero y 100 % offline escrito en **Rust** (sin telemetría ni comprobaciones de red). Incluye grabación con overdub en vivo, mezcla y vista previa en tiempo real, reducción de ruido por IA (RNNoise) sin internet, modo oscuro y atajos clásicos estilo Audacity.
+>
+> **Upstream & License**: OpenWave is an enhanced, stability-focused fork based on [ruAudacity](https://github.com/AunuCore/ruAudacity) by AunuCore, licensed under **GPL-3.0-or-later**. Full source code is included in every release (`OpenWave-<version>-source.zip`). OpenWave is not affiliated with Audacity or Muse Group.
 
-![ruAudacity editor](docs/screenshot.png)
+---
 
-## How much lighter
+## Downloads & Installation / Descargas
 
-The Linux download is 7.73 MB, about 9.5 times smaller than
-Audacity 4.0.2's 73.73 MB Linux x86_64 AppImage. The release binary itself
-is 16.56 MB.
+Every GitHub Release (`v*`) automatically publishes:
 
-Runtime was measured for both programs under identical conditions
-(same VM, same virtual display, same 3-minute test file, fresh
-configuration each run). Median startup to the main window: 0.17 s
-against 1.70 s, about 10 times faster. RAM: 125 MiB idle and 192 MiB
-with the test file loaded, against 373 MiB and 442 MiB, roughly 2.3
-to 3.0 times less. Idle and loaded CPU measure 0.03% and 0.00% of one core
-over 30 s after a repaint-loop fix (the first measurement caught
-51.1% idle; the cause, fix, and before/after numbers are documented).
-Every
-number, the full method, and the rows that could not be compared are
-in docs/BENCHMARKS.md.
+| Platform | File | Notes |
+| --- | --- | --- |
+| **macOS (Universal)** | `OpenWave-<ver>-macos-universal.dmg` / `.zip` | Native Apple Silicon (`arm64`) + Intel (`x86_64`) |
+| **Windows (x86_64)** | `OpenWave-<ver>-windows-x86_64.zip` | Portable `openwave.exe` + Nyquist plugins + assets |
+| **Linux (x86_64)** | `OpenWave-<ver>-linux-x86_64.tar.gz` | Native binary (`openwave`) + plugins + assets |
+| **Source Code** | `OpenWave-<ver>-source.zip` | Complete Rust workspace source code (GPL-3.0) |
+| **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for all artifacts |
 
-## Features
+### First launch on macOS
+The macOS bundle is ad-hoc signed. If Gatekeeper displays an unverified developer warning:
+- Right-click `OpenWave.app` → **Open** → **Open**, **or**
+- Run in Terminal:
+  ```bash
+  xattr -cr /Applications/OpenWave.app
+  ```
 
-- Audacity style layout: File, Edit, Select, View, Transport, Tracks,
-  Generate, Effect, Analyze, Tools, Help menus, transport toolbar with
-  Pause, Play, Stop, Skip to Start, Skip to End, Record, and Loop, level
-  meters, time ruler with tempo beat lines, track control panels,
-  selection toolbar, status bar. Light, dark, and high-contrast themes.
-- Import WAV, MP3, FLAC, OGG Vorbis, AIFF, M4A (AAC and ALAC), MIDI note
-  tracks, and Audacity .aup3 and .aup4 projects. Export mixdown, selected
-  track, or multiple files by track and label to WAV, MP3, FLAC, OGG
-  Vorbis, and AIFF, with bitrate, compression, and quality choices.
-- Metadata editor for title, artist, album, track, year, genre, and
-  comments, written as ID3 tags in MP3 and Vorbis comments in FLAC and
-  OGG. Recent files menu, persisted.
-- Multitrack timeline with waveform peak cache, per-track spectrogram
-  view with frequency selection, piano-roll note tracks, time track
-  tempo map, zoom, scroll, click and drag selection, snap guides to
-  labels, clip edges, and zero crossings, playhead, loop selection.
-- Editing: cut, copy, paste, delete, trim, silence, split, duplicate,
-  mix and render, multi-clip split, trim, rename, and move, gain and
-  pan automation envelopes, label editing, history panel with named
-  steps and click-to-jump, autosave with recovery.
-- Realtime effect stack per track with add, remove, reorder, bypass, and
-  parameters, applied non-destructively in playback and export.
-- Playback and recording through the default audio device, with graceful
-  errors when no device exists.
-- Generate: Chirp, DTMF Tones, Noise, Pluck, Rhythm Track, Silence,
-  Tone, plus Nyquist generate plug-ins.
-- Effects: Adjustable Fade, Amplify, Auto Duck, Bass and Treble, Change
-  Pitch, Change Speed, Change Tempo, Click Removal, Clip Fix,
-  Compressor, Crossfade Clips, Crossfade Tracks, Delay, Distortion,
-  Echo, Fade In, Fade Out, Filter Curve EQ with a drawable curve,
-  Graphic EQ with 10 bands, High-Pass Filter, Invert, Legacy
-  Compressor, Limiter, Lookahead Limiter, Loudness Normalization with
-  K-weighted LUFS, Low-Pass Filter, Multiband Compressor, Noise Gate,
-  Noise Reduction with a Get Noise Profile workflow, Normalize, Notch
-  Filter, Paulstretch, Phaser, Remove DC Offset, Repair, Repeat,
-  Reverb, Reverse, Sliding Stretch, Spectral Delete, Spectral Filter,
-  Studio Fade Out, Tremolo, Truncate Silence, Vocoder, Wahwah, plus
-  Nyquist process plug-ins.
-- Analyze: Beat Finder, Contrast with foreground and background
-  selections, Find Clipping, Plot Spectrum graph window, Regular
-  Interval Labels, Sample Data Export, Silence Finder, Sound Finder.
-- Macros manager with bundled Fade Ends and MP3 Conversion macros,
-  macro save and load, and a headless script runner.
-- Nyquist subset interpreter: load .ny plug-ins from the plugins folder
-  and they appear in the Generate and Effect menus by type.
-- Native plug-in hosting that actually processes audio: VST3, CLAP,
-  LV2, LADSPA, and VST2, scanned from standard folders, with a generic
-  parameter dialog (sliders from plug-in metadata), destructive apply
-  to the selection, realtime effect stack slots with bypass, latency
-  compensation, tail capture, and mono/stereo adaptation. Proven with
-  real LSP plug-ins in all five formats. Audio Unit (macOS) and Vamp
-  are documented, not implemented. See docs/PARITY.md.
-- Preferences dialog with Devices, Playback, Recording, Quality,
-  Interface, Tracks, Import/Export, and Shortcuts categories, persisted
-  to a config file, with shortcut customization for main actions.
-- Help > Check for Updates against GitHub releases, graceful offline.
-- Native .ruaudacity project files and a synthesized demo project.
-- CLI in the same binary: info, convert, demo, script, nyquist,
-  plugins, update-check, version.
+---
 
-Some effects are basic quality by design in 1.0.0. Pitch shift and tempo
-change use a simple WSOLA implementation. Loudness normalization uses
-K-weighted LUFS with simplified gating and a sample-peak ceiling, not a
-certified true-peak meter. The vocoder and Paulstretch are simple
-implementations. docs/PARITY.md lists every partial and missing piece,
-including the proprietary parts that cannot be reimplemented: Audacity
-cloud and audio.com, and Audio Unit plug-ins.
+## Features / Funciones principales
 
-## Build
+### 1. Recording & Live Monitoring / Grabación y monitoreo
+- **First recording starts at `00:00.000`** when the project is empty (classic Audacity behavior).
+- **Live Overdub** (`Transport > Overdub`): records new tracks while playing existing tracks simultaneously.
+- **Overdub latency compensation** (`-500..=500 ms`) in **Preferences > Recording**, saved across sessions.
+- **Live Input Monitor (`Mon`)**: check real-time microphone levels next to the toolbar meters before pressing Record.
+- **Mono / Stereo recording modes**: `Stereo`, `Mono Left`, `Mono Right`, `Mono Mix`, plus track-menu conversions (`Mix Stereo to Mono`, `Left/Right to Mono`, `Split Stereo to 2 Mono Tracks`, `Mono to Stereo`).
+- **Fast native device enumeration** (direct CoreAudio on macOS; WASAPI/ALSA via `cpal` on Windows/Linux).
 
-Requirements: Rust stable, a C compiler for the bundled MP3 encoder and
-SQLite, and on Linux the ALSA development files for audio device access.
+### 2. Real-Time Mixing & Visual Preview / Mezcla en vivo
+- Track **Gain (`-`/`+`)**, **Pan (`L`/`R`)**, **Mute**, and **Solo** update playback audio **immediately** without restarting transport.
+- Waveforms scale visually in real time with Gain and highlight samples exceeding `±1.0` in coral red.
+- Double-click Gain or Pan sliders to reset to center (`0.0 dB` / `Center`).
+- Complete export rendering: track realtime effects, gain, pan, and automation envelopes are applied consistently in mix and stem exports.
 
-    cargo build --release
+### 3. Precision Timeline Editing / Edición precisa
+- **Free selection by default** (coarse beat-grid snapping is off by default and automatically bypassed at high zoom).
+- **Sample-level zoom up to `44,100 px/s`** with direct sample rendering, smooth polylines, sample dots, and millisecond ruler ticks.
+- Drag clips directly by their top title bar (no `Alt` required), or `Alt+drag` anywhere.
+- Resize selection edges, `Shift+click` to extend selection, double-click to select an entire track.
+- **Full Undo / Redo** including track `Mute`, `Solo`, `Gain`, `Pan`, and clip moves.
 
-The binary is target/release/ruaudacity.
+### 4. Effects, Quick Fix & Offline AI Denoising / Efectos e IA local
+- **AI Noise Reduction (RNNoise)** powered by pure-Rust [`nnnoiseless`](https://crates.io/crates/nnnoiseless) (100% offline, auto-resamples to/from 48 kHz, warm-up primed).
+- **One-click Quick Fix presets**:
+  - `Clean Voice (AI - RNNoise)`
+  - `Clean Voice (Classic DSP)`
+  - `Level & Compensate Volume`
+  - `Auto Noise Reduction`
+  - `Remove Hum (60 Hz / Americas)` & `Remove Hum (50 Hz / Europe)` (narrow `Q = 30` notch filters that preserve voice)
+  - Uses gated K-weighted LUFS normalization with safe boost caps so quiet noise floors never saturate.
+- **`Preview (5 s)`** inside effect dialogs to audition changes before clicking `Apply`.
+- Built-in effects library: Amplify, Normalize, Fade In/Out, Studio Fade Out, Adjustable Fade, Reverse, Invert, Repair (short clicks/dropouts ≤ 0.5 s), Compressor, Legacy/Multiband Compressor, Limiter, Lookahead Limiter, Noise Gate, Noise Reduction (with profile capture), Graphic EQ, Filter Curve EQ, High/Low-Pass, Notch, Echo, Delay, Reverb, Pitch Shift, Change Speed/Tempo, Paulstretch, Phaser, Wahwah, Tremolo, Vocoder, Spectral Delete/Filter, and more.
+- **Plugin support**: Nyquist (`.ny`), plus native hosting scaffolding for VST3, CLAP, LV2, LADSPA, and VST2 (including macOS `.vst` bundles).
 
-## Run
+### 5. Import, Export & Safety / Formatos y seguridad
+- **Drag and drop** files directly onto the window to import/open.
+- **Import**: WAV, MP3, FLAC, OGG, AIFF, M4A, MIDI (`.mid`/`.midi`), Raw PCM, `.ruaudacity`, `.aup3`, `.aup4`.
+- **Export**: WAV (16/24-bit, 32-bit float), MP3, FLAC, OGG, AIFF, MIDI, Sample Data — Mix, Selected Track, Selection, and Multiple.
+- **Unsaved changes confirmation** (`Save` / `Don't Save` / `Cancel`) on window close, `Exit`, `New`, `Open Project`, and `Load Demo`.
+- **Overwrite confirmation** before saving or exporting over an existing file.
+- **Dark Mode** enabled by default (plus Light & High Contrast themes), autosave recovery, and **no automatic update checks or network calls**.
 
-    ruaudacity
-    ruaudacity --demo
-    ruaudacity song.mp3
-    ruaudacity info song.mp3
-    ruaudacity convert song.mp3 song.flac
-    ruaudacity demo demo.mp3
-    ruaudacity script my-macro.txt
-    ruaudacity nyquist plugin.ny out.wav
-    ruaudacity plugins
-    ruaudacity update-check
-    ruaudacity --version
+---
 
-## Architecture
+## Keyboard Shortcuts / Atajos de teclado
 
-- crates/ruaudacity-core: audio model, DSP, spectral processing, effects,
-  editing, generate, encoders, metadata, MIDI, .aup3/.aup4 import,
-  macros and scripting, the Nyquist subset interpreter, and the
-  project format. Unit tested, no GUI.
-- crates/ruaudacity-plugin-host: native VST3/CLAP/LV2/LADSPA/VST2
-  hosting with isolated unsafe FFI.
-- crates/ruaudacity: egui desktop interface, cpal playback and
-  recording, and the CLI.
+On macOS use **`Cmd`**; on Windows/Linux use **`Ctrl`**.
 
-## Contributing
+| Shortcut | Action |
+| --- | --- |
+| `Space` | Play / Stop (returns cursor to left-click marker) |
+| `P` | Pause / Resume in place |
+| `Shift + Space` | Toggle Loop Play |
+| `R` | Record / Stop Recording |
+| `Home` / `End` | Skip to Start / End |
+| `Delete` / `Backspace` | Ripple delete selected range |
+| `Cmd/Ctrl + L` | Silence selection |
+| `Cmd/Ctrl + J` | Join clips on selected track |
+| `Cmd/Ctrl + X / C / V` | Cut / Copy / Paste |
+| `Cmd/Ctrl + Z / Y` | Undo / Redo |
+| `Cmd/Ctrl + A` | Select all |
+| `Cmd/Ctrl + B` | Add label at playhead |
+| `Cmd/Ctrl + 1 / 3 / F` | Zoom In / Zoom Out / Zoom Fit |
+| `Cmd/Ctrl + Scroll` / Pinch | Cursor-anchored zoom |
+| `Shift + Scroll` / Horizontal swipe | Horizontal timeline scroll |
+| `Cmd/Ctrl + S / O / E` | Save Project / Open Audio / Export Audio |
 
-Issues and pull requests are welcome. This first release deliberately
-ships the full feature surface with honest partials, so bug reports with
-a file that fails, and small focused fixes, are the fastest way to help.
-See CONTRIBUTING.md for build and test commands and good first issues,
-and docs/PARITY.md for what is partial or missing.
+---
 
-Good first issues:
+## Tech Stack & Architecture / Arquitectura (Rust)
 
-- Extend the Nyquist subset so more Audacity .ny plug-ins run.
-- Opus import and export.
-- Independent overlapping clip dragging inside one track in the GUI.
-- Draw tool and multi-tool.
-- Label export.
-- Certified true-peak loudness metering.
-- Sandboxed out-of-process plug-in hosting (hosting is in-process today).
-- Play at speed and scrubbing.
+Built in **100% Rust** (`edition = "2021"`, `resolver = "2"`):
+- **UI**: [`egui`](https://crates.io/crates/egui) & [`eframe`](https://crates.io/crates/eframe) `0.29` (GPU `glow` backend, 60 FPS transport interpolation, cached peaks & GPU spectrogram textures)
+- **Audio I/O**: [`cpal`](https://crates.io/crates/cpal) `0.15` + direct CoreAudio enumeration on macOS
+- **Decoding / Encoding**: `symphonia`, WAV/AIFF/FLAC/OGG/MP3 pipelines
+- **AI Denoising**: [`nnnoiseless`](https://crates.io/crates/nnnoiseless) `0.5` (pure-Rust RNNoise)
+- **Windows resources**: `winresource` (embeds OpenWave icon and `.exe` version metadata)
 
-## Roadmap
+```text
+OpenWave/
+├── Cargo.toml                         # Workspace root (Rust 2021, LTO thin release profile)
+├── crates/
+│   ├── ruaudacity/                    # Desktop GUI, audio_engine.rs, live monitor, overdub
+│   ├── ruaudacity-core/               # DSP, effects, Quick Fix / RNNoise, edit, mix, spectral, I/O
+│   └── ruaudacity-plugin-host/        # VST3, CLAP, LV2, LADSPA, VST2 plugin hosting
+├── plugins/                           # Bundled Nyquist (.ny) plugins
+├── assets/                            # Logo PNGs and Windows icon.ico
+├── scripts/package-macos.sh           # macOS .app bundler (--universal for arm64 + x86_64)
+├── .github/workflows/ci.yml           # Format, clippy, tests & release build (Linux/Win/macOS)
+└── .github/workflows/release.yml      # Automated multi-platform release + SHA256SUMS.txt
+```
 
-- Out-of-process plug-in sandbox, Audio Unit hosting on macOS.
-- Full Nyquist compatibility.
-- Opus and FFmpeg format coverage.
-- Higher quality pitch, tempo, and time stretching.
-- Punch and roll recording, timer recording, workspace layouts.
+---
 
-## License
+## Build from Source / Compilar desde el código fuente
 
-GPL-3.0-or-later. See LICENSE.
+Requirements: [Rust toolchain](https://rustup.rs/) (stable).
+
+### Run tests
+```bash
+cargo test --workspace
+```
+
+### macOS
+```bash
+./scripts/package-macos.sh              # native arch (x86_64 or arm64)
+./scripts/package-macos.sh --universal  # universal binary (Apple Silicon + Intel)
+```
+
+### Windows (PowerShell)
+```powershell
+cargo build --release
+# Output: target\release\ruaudacity.exe (with embedded OpenWave icon & metadata)
+```
+
+### Linux
+```bash
+sudo apt-get install -y libasound2-dev
+cargo build --release
+# Output: target/release/ruaudacity
+```
+
+### Automated Releases (GitHub Actions)
+Push a version tag to build and publish all platforms automatically:
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+---
+
+## License & Credits / Licencia y créditos
+
+- Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE).
+- Source code is distributed openly alongside every release under the terms of the GPL-3.0 license.
+- Originally based on [ruAudacity](https://github.com/AunuCore/ruAudacity) by AunuCore.
+- See [CHANGELOG.md](CHANGELOG.md) for the full list of fixes and features added in OpenWave.
+- *Audacity is a trademark of Muse Group. OpenWave is an independent project and is not affiliated with Audacity or Muse Group.*

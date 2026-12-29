@@ -32,6 +32,35 @@ pub fn delete_range(track: &mut Track, range: FrameRange) {
     for ch in &mut track.channels {
         ch.drain(start..end);
     }
+    let removed = end - start;
+    if !track.clips.is_empty() {
+        let mut new_clips = Vec::new();
+        for clip in track.clips.drain(..) {
+            let cs = clip.start_frames;
+            let ce = cs + clip.length_frames;
+            if ce <= start {
+                new_clips.push(clip);
+            } else if cs >= end {
+                new_clips.push(crate::model::ClipData {
+                    start_frames: cs - removed,
+                    ..clip
+                });
+            } else {
+                let new_start = cs.min(start);
+                let keep_before = start.saturating_sub(cs);
+                let keep_after = ce.saturating_sub(end);
+                let new_len = keep_before + keep_after;
+                if new_len > 0 {
+                    new_clips.push(crate::model::ClipData {
+                        start_frames: new_start,
+                        length_frames: new_len,
+                        ..clip
+                    });
+                }
+            }
+        }
+        track.clips = new_clips;
+    }
 }
 
 /// Insert clipboard channels at `at_frame`, replacing nothing. Channel count
@@ -54,11 +83,30 @@ pub fn paste_at(track: &mut Track, at_frame: usize, clipboard: &[Vec<f32>]) {
     }
 }
 
-/// Keep only the range, delete everything outside it.
+/// Keep only the range, delete everything outside it while preserving
+/// its position on the timeline.
 pub fn trim_to_range(track: &mut Track, range: FrameRange) {
-    let kept = copy_range(track, range);
+    let (start, end) = clamp_range(track, range);
+    let kept = copy_range(track, (start, end));
     track.channels = kept;
-    track.offset_frames = 0;
+    track.offset_frames = track.offset_frames.saturating_add(start);
+    if !track.clips.is_empty() {
+        let mut new_clips = Vec::new();
+        for clip in track.clips.drain(..) {
+            let cs = clip.start_frames;
+            let ce = cs + clip.length_frames;
+            let ns = cs.max(start);
+            let ne = ce.min(end);
+            if ne > ns {
+                new_clips.push(crate::model::ClipData {
+                    start_frames: ns - start,
+                    length_frames: ne - ns,
+                    ..clip
+                });
+            }
+        }
+        track.clips = new_clips;
+    }
 }
 
 pub fn silence_range(track: &mut Track, range: FrameRange) {
@@ -124,5 +172,37 @@ mod tests {
         assert_eq!(right.frames(), 6);
         assert_eq!(right.offset_frames, 4);
         assert_eq!(right.channels[0][0], 4.0);
+    }
+
+    #[test]
+    fn trim_preserves_offset_and_delete_updates_clips() {
+        let mut t = track();
+        t.offset_frames = 100;
+        t.clips = vec![
+            crate::model::ClipData {
+                id: 1,
+                name: "a".to_string(),
+                start_frames: 0,
+                length_frames: 5,
+            },
+            crate::model::ClipData {
+                id: 2,
+                name: "b".to_string(),
+                start_frames: 5,
+                length_frames: 5,
+            },
+        ];
+        delete_range(&mut t, (3, 7));
+        assert_eq!(t.frames(), 6);
+        assert_eq!(t.clips.len(), 2);
+        assert_eq!((t.clips[0].start_frames, t.clips[0].length_frames), (0, 3));
+        assert_eq!((t.clips[1].start_frames, t.clips[1].length_frames), (3, 3));
+
+        trim_to_range(&mut t, (2, 5));
+        assert_eq!(t.frames(), 3);
+        assert_eq!(t.offset_frames, 102);
+        assert_eq!(t.clips.len(), 2);
+        assert_eq!((t.clips[0].start_frames, t.clips[0].length_frames), (0, 1));
+        assert_eq!((t.clips[1].start_frames, t.clips[1].length_frames), (1, 2));
     }
 }

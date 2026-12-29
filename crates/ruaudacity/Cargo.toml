@@ -14,10 +14,17 @@ path = "src/main.rs"
 [dependencies]
 ruaudacity-core = { path = "../ruaudacity-core" }
 ruaudacity-plugin-host = { path = "../ruaudacity-plugin-host" }
-eframe = "0.29"
 egui = "0.29"
 cpal = "0.15"
 png = "0.18"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+eframe = "0.29"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Disable accesskit on macOS: accesskit_macos 0.17 / egui 0.29 can hang
+# the main thread when editing text fields on recent macOS releases.
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
 
 [build-dependencies]
 winresource = "0.1"

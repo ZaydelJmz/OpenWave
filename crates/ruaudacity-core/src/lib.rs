@@ -27,6 +27,7 @@ pub mod model;
 pub mod nyquist;
 pub mod peaks;
 pub mod project;
+pub mod quick_fix;
 pub mod spectral;
 
 pub use effects::{apply_effect, Effect};

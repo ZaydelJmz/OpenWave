@@ -268,7 +268,7 @@ pub fn low_pass(samples: &mut [f32], sample_rate: u32, freq: f32) {
 }
 
 pub fn notch(samples: &mut [f32], sample_rate: u32, freq: f32) {
-    let mut filter = Biquad::peaking(sample_rate, freq, -24.0, 8.0);
+    let mut filter = Biquad::peaking(sample_rate, freq, -24.0, 30.0);
     filter.process_block(samples);
 }
 

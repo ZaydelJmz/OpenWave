@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use audio_engine::AudioEngine;
+use audio_engine::{AudioEngine, PlayTrack, RecordMode};
 use ruaudacity_core::advanced::{Macro, Preferences, RecentFiles, Theme};
-use ruaudacity_core::compat::{self, PluginInfo, UpdateStatus};
+use ruaudacity_core::compat::{self, PluginInfo};
 use ruaudacity_core::dsp::{self, CompressorParams};
 use ruaudacity_core::dsp_extra;
 use ruaudacity_core::effects::{apply_effect, Effect};
@@ -22,10 +22,18 @@ use ruaudacity_core::mix::{mixdown, stats};
 use ruaudacity_core::model::{ClipData, Marker, NoteData, Project, RealtimeSlot, Track, TrackKind};
 use ruaudacity_core::nyquist::{self, NyquistPlugin, NyquistResult, PluginType, Sound};
 use ruaudacity_core::peaks::{column_peak, compute_peaks, PeakBucket, PEAK_BUCKET};
+use ruaudacity_core::quick_fix::{self, QuickFixPreset};
 use ruaudacity_core::spectral::{self, NoiseProfile, NoiseReductionParams, Spectrogram};
 use ruaudacity_core::{demo_project, edit, load_project, save_project};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MOD_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+const MAX_PX_PER_SEC: f32 = 44_100.0;
+const PRECISION_ZOOM_PX_PER_SEC: f32 = 250.0;
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo-256.png");
 
 fn decode_logo() -> Option<(Vec<u8>, u32, u32)> {
@@ -93,7 +101,7 @@ fn main() {
     if let Some(first) = args.first() {
         match first.as_str() {
             "--version" | "-V" | "version" => {
-                println!("ruAudacity {VERSION}");
+                println!("OpenWave {VERSION}");
                 return;
             }
             "--help" | "-h" | "help" => {
@@ -225,23 +233,7 @@ fn main() {
                 return;
             }
             "update-check" => {
-                match compat::check_for_updates() {
-                    Ok(UpdateStatus::UpToDate { current, latest }) => {
-                        println!("ruAudacity {current} is up to date (latest {latest}).")
-                    }
-                    Ok(UpdateStatus::UpdateAvailable {
-                        current,
-                        latest,
-                        release_url,
-                    }) => println!(
-                        "Update available: {current} -> {latest} {}",
-                        release_url.as_deref().unwrap_or("")
-                    ),
-                    Err(e) => {
-                        eprintln!("Update check failed: {e}");
-                        std::process::exit(1);
-                    }
-                }
+                println!("Update checks are disabled in this custom macOS build.");
                 return;
             }
             "nyquist" => {
@@ -321,17 +313,17 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("ruAudacity")
+            .with_title("OpenWave")
             .with_icon(window_icon().unwrap_or_default())
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     let result = eframe::run_native(
-        "ruAudacity",
+        "OpenWave",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(light_visuals());
+            cc.egui_ctx.set_visuals(dark_visuals());
             apply_ui_style(&cc.egui_ctx);
             let mut app = RuAudacityApp::default();
             if load_demo {
@@ -352,13 +344,13 @@ fn main() {
         }),
     );
     if let Err(e) = result {
-        eprintln!("ruAudacity failed to start: {e}");
+        eprintln!("OpenWave failed to start: {e}");
         std::process::exit(1);
     }
 }
 
 fn print_help() {
-    println!("ruAudacity {VERSION}");
+    println!("OpenWave {VERSION}");
     println!("An independent Rust reimplementation of the Audacity workflow, by AunuCore.");
     println!();
     println!("Usage:");
@@ -375,7 +367,7 @@ fn print_help() {
     println!(
         "  ruaudacity plugins process <plugin-name-or-path> <in.wav> <out.wav> [param=value ...]"
     );
-    println!("  ruaudacity update-check     Check GitHub releases for updates");
+    println!("  ruaudacity update-check     (Disabled in this custom macOS build)");
     println!("  ruaudacity --version");
 }
 
@@ -567,6 +559,30 @@ fn find_host_plugin(query: &str) -> ruaudacity_plugin_host::PluginInfo {
     }
 }
 
+fn dark_visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = egui::Color32::from_rgb(30, 32, 40);
+    visuals.window_fill = egui::Color32::from_rgb(34, 37, 46);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(20, 22, 28);
+    visuals.faint_bg_color = egui::Color32::from_rgb(40, 44, 54);
+    visuals.override_text_color = Some(egui::Color32::from_rgb(228, 232, 240));
+    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(34, 37, 46);
+    visuals.widgets.noninteractive.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(58, 63, 76));
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(48, 52, 64);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(48, 52, 64);
+    visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72, 78, 94));
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(64, 72, 92);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(64, 72, 92);
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(72, 118, 195);
+    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(72, 118, 195);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(58, 124, 220);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(72, 78, 94));
+    visuals
+}
+
 fn light_visuals() -> egui::Visuals {
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = egui::Color32::from_rgb(242, 242, 242);
@@ -689,6 +705,14 @@ struct GenerateDialog {
     text: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingAction {
+    Close,
+    NewProject,
+    OpenProject,
+    LoadDemo,
+}
+
 enum Dialog {
     File(FileDialog),
     Effect(EffectDialog),
@@ -698,6 +722,8 @@ enum Dialog {
     Info(String, String),
     Panel(&'static str),
     PluginEffect(PluginEffectDialog),
+    ConfirmUnsaved(PendingAction),
+    ConfirmOverwrite(PathBuf, FileMode),
 }
 
 #[derive(Clone)]
@@ -770,10 +796,31 @@ struct RuAudacityApp {
     last_title: String,
     logo_texture: Option<egui::TextureHandle>,
     show_fx_sidebar: bool,
+    spectrogram_tex_cache: HashMap<u64, (u64, egui::TextureHandle)>,
+    last_rec_tenth: u64,
+    play_start_frame: usize,
+    selection_anchor: Option<usize>,
+    drag_cursor_frame: Option<usize>,
+    allow_close: bool,
+    recording_used_overdub: bool,
+    clip_move_track: Option<u64>,
+    slider_undo_armed: Option<(u64, &'static str)>,
 }
 
 impl Default for RuAudacityApp {
     fn default() -> Self {
+        let prefs = {
+            let mut prefs = Preferences::load();
+            if !Preferences::config_path().exists() {
+                prefs.interface.theme = Theme::Dark;
+            }
+            prefs
+        };
+        let mut engine = AudioEngine::new();
+        engine.set_preferred_devices(&prefs.devices.input_device, &prefs.devices.output_device);
+        if let Ok(raw) = std::fs::read_to_string(config_dir().join("record_mode")) {
+            engine.set_record_mode(RecordMode::from_key(&raw));
+        }
         Self {
             project: Project::default(),
             project_path: None,
@@ -789,20 +836,14 @@ impl Default for RuAudacityApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             status: "Ready. Import audio, record, generate, or load the demo project.".to_string(),
-            engine: AudioEngine::new(),
+            engine,
             dialog: None,
             export_depth: WavBitDepth::Int16,
             peak_cache: HashMap::new(),
             track_versions: HashMap::new(),
             meter_l: 0.0,
             meter_r: 0.0,
-            prefs: {
-                let mut prefs = Preferences::load();
-                if !Preferences::config_path().exists() {
-                    prefs.interface.theme = Theme::Light;
-                }
-                prefs
-            },
+            prefs,
             recent: RecentFiles::load_from_path(&config_dir().join("recent.txt"), 10)
                 .unwrap_or_else(|_| RecentFiles::new(10)),
             undo_labels: Vec::new(),
@@ -843,6 +884,15 @@ impl Default for RuAudacityApp {
             last_title: String::new(),
             logo_texture: None,
             show_fx_sidebar: false,
+            spectrogram_tex_cache: HashMap::new(),
+            last_rec_tenth: u64::MAX,
+            play_start_frame: 0,
+            selection_anchor: None,
+            drag_cursor_frame: None,
+            allow_close: false,
+            recording_used_overdub: false,
+            clip_move_track: None,
+            slider_undo_armed: None,
         }
     }
 }
@@ -850,6 +900,12 @@ impl Default for RuAudacityApp {
 fn scan_nyquist_plugins() -> Vec<(NyquistPlugin, PathBuf)> {
     let mut out = Vec::new();
     let mut dirs = vec![config_dir().join("plugins"), PathBuf::from("plugins")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            // Inside a macOS .app bundle: Contents/MacOS/ruaudacity -> Contents/Resources/plugins
+            dirs.push(parent.join("../Resources/plugins"));
+        }
+    }
     if let Ok(home) = std::env::var("HOME") {
         dirs.push(PathBuf::from(home).join(".local/share/ruaudacity/plugins"));
     }
@@ -891,9 +947,11 @@ impl RuAudacityApp {
         self.selected_track = self.project.tracks.first().map(|t| t.id);
         self.selection = None;
         self.playhead_frame = 0.0;
+        self.play_start_frame = 0;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.peak_cache.clear();
+        self.spectrogram_tex_cache.clear();
         self.zoom_fit(1100.0);
         if std::env::var("RUAUDACITY_SPECTROGRAM").is_ok_and(|v| v == "1") {
             if let Some(track) = self.project.tracks.first_mut() {
@@ -950,7 +1008,9 @@ impl RuAudacityApp {
                     self.selected_track = self.project.tracks.first().map(|t| t.id);
                     self.selection = None;
                     self.playhead_frame = 0.0;
+                    self.play_start_frame = 0;
                     self.peak_cache.clear();
+                    self.spectrogram_tex_cache.clear();
                     self.add_recent(path);
                     self.status = format!(
                         "Imported {} project: {} tracks. {report:?}",
@@ -971,9 +1031,11 @@ impl RuAudacityApp {
                     self.selected_track = self.project.tracks.first().map(|t| t.id);
                     self.selection = None;
                     self.playhead_frame = 0.0;
+                    self.play_start_frame = 0;
                     self.undo_stack.clear();
                     self.redo_stack.clear();
                     self.peak_cache.clear();
+                    self.spectrogram_tex_cache.clear();
                     self.add_recent(path);
                     self.status = format!("Opened project {}", path.display());
                 }
@@ -1110,6 +1172,9 @@ impl RuAudacityApp {
                     }
                 }
             }
+        } else if slot.name == "AI Noise Reduction (RNNoise)" {
+            let strength = slot.params.first().copied().unwrap_or(0.85).clamp(0.0, 1.0);
+            quick_fix::ai_denoise_channels(&mut track.channels, track.sample_rate, strength);
         } else if let Some(effect) = effect_from_slot(slot) {
             let frames = track.frames();
             apply_effect(track, (0, frames), effect);
@@ -1201,23 +1266,25 @@ impl RuAudacityApp {
     }
 
     fn snap_frame(&self, frame: usize) -> usize {
-        if !self.prefs.snap_enabled {
+        // High-zoom precision mode (like original Audacity) and default
+        // free selection never lock the cursor to coarse beat blocks.
+        if !self.prefs.snap_enabled || self.px_per_sec >= PRECISION_ZOOM_PX_PER_SEC {
             return frame;
         }
-        // Beat-grid snap from the bottom toolbar: tempo, time signature
-        // note value and Snap division (1/8 = half a quarter-note beat).
+        let threshold_f = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as f64;
+        // Beat-grid snap from the bottom toolbar: only attract when the
+        // pointer is close to a grid line (within the pixel threshold).
         if self.tempo_bpm > 0.0 && self.snap_division > 0.0 {
             let beat_frames = self.project.sample_rate as f64 * 60.0 / self.tempo_bpm;
             let grid = beat_frames * 4.0 * self.snap_division;
             if grid >= 1.0 {
                 let snapped = (frame as f64 / grid).round() * grid;
-                let threshold = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as f64;
-                if (snapped - frame as f64).abs() <= threshold.max(grid / 2.0) {
+                if (snapped - frame as f64).abs() <= threshold_f {
                     return snapped.max(0.0) as usize;
                 }
             }
         }
-        let threshold = (self.project.sample_rate as f32 / self.px_per_sec * 8.0) as usize;
+        let threshold = threshold_f as usize;
         let mut candidates: Vec<usize> = Vec::new();
         for marker in &self.project.markers {
             candidates.push((marker.time_sec * self.project.sample_rate as f64) as usize);
@@ -1266,6 +1333,7 @@ impl RuAudacityApp {
             self.redo_stack.push(self.project.clone());
             self.project = previous;
             self.peak_cache.clear();
+            self.spectrogram_tex_cache.clear();
             self.dirty = true;
             self.status = "Undo".to_string();
         }
@@ -1278,6 +1346,7 @@ impl RuAudacityApp {
             self.undo_stack.push(self.project.clone());
             self.project = next;
             self.peak_cache.clear();
+            self.spectrogram_tex_cache.clear();
             self.dirty = true;
             self.status = "Redo".to_string();
         }
@@ -1316,39 +1385,170 @@ impl RuAudacityApp {
     }
 
     fn play(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before playing.".to_string();
+            return;
+        }
         if self.project.tracks.is_empty() {
             self.status = "Nothing to play. Import audio or load the demo project.".to_string();
             return;
         }
-        let buffer = self.mix_rendered((0, 0));
-        let start = match self.selection_range() {
-            Some((start, _)) => start,
-            None => self.playhead_frame as usize,
-        };
+        if self.engine.is_paused() {
+            self.engine.pause();
+            self.status = "Playing.".to_string();
+            return;
+        }
+        let has_master_fx = self.project.master_enabled
+            && self.project.master_realtime.iter().any(|slot| !slot.bypass);
         let loop_range = if self.loop_enabled {
             self.selection_range()
         } else {
             None
         };
-        match self.engine.play_with_speed(
-            buffer,
-            self.project.sample_rate,
-            start,
-            loop_range,
-            self.play_speed as f64,
-        ) {
-            Ok(()) => self.status = "Playing.".to_string(),
-            Err(e) => self.status = e,
+        if has_master_fx {
+            let buffer = self.mix_rendered((0, 0));
+            let mix_frames = buffer.len() / 2;
+            if mix_frames == 0 {
+                self.status = "Nothing to play (track is empty).".to_string();
+                return;
+            }
+            let start = match self.selection_range() {
+                Some((sel_start, sel_end)) if sel_end > sel_start && sel_start < mix_frames => {
+                    sel_start
+                }
+                _ => {
+                    let cur = self.playhead_frame.max(0.0) as usize;
+                    if cur < mix_frames {
+                        cur
+                    } else if self.play_start_frame < mix_frames {
+                        self.play_start_frame
+                    } else {
+                        0
+                    }
+                }
+            };
+            self.play_start_frame = start;
+            self.playhead_frame = start as f64;
+            match self.engine.play_with_speed(
+                buffer,
+                self.project.sample_rate,
+                start,
+                loop_range,
+                self.play_speed as f64,
+            ) {
+                Ok(()) => self.status = "Playing.".to_string(),
+                Err(e) => self.status = e,
+            }
+        } else {
+            let project = self.rendered_project();
+            let mix_frames = project.total_frames();
+            if mix_frames == 0 {
+                self.status = "Nothing to play (track is empty).".to_string();
+                return;
+            }
+            let start = match self.selection_range() {
+                Some((sel_start, sel_end)) if sel_end > sel_start && sel_start < mix_frames => {
+                    sel_start
+                }
+                _ => {
+                    let cur = self.playhead_frame.max(0.0) as usize;
+                    if cur < mix_frames {
+                        cur
+                    } else if self.play_start_frame < mix_frames {
+                        self.play_start_frame
+                    } else {
+                        0
+                    }
+                }
+            };
+            let play_tracks: Vec<PlayTrack> = project
+                .tracks
+                .into_iter()
+                .map(|t| PlayTrack {
+                    id: t.id,
+                    channels: t.channels,
+                    offset_frames: t.offset_frames,
+                    gain_db: t.gain_db,
+                    pan: t.pan,
+                    mute: t.mute,
+                    solo: t.solo,
+                    gain_envelope: t.gain_envelope,
+                    pan_envelope: t.pan_envelope,
+                })
+                .collect();
+            self.play_start_frame = start;
+            self.playhead_frame = start as f64;
+            match self.engine.play_tracks(
+                play_tracks,
+                self.project.sample_rate,
+                start,
+                loop_range,
+                self.play_speed as f64,
+            ) {
+                Ok(()) => self.status = "Playing.".to_string(),
+                Err(e) => self.status = e,
+            }
         }
     }
 
     fn stop(&mut self) {
+        if self.engine.is_recording() {
+            self.toggle_record();
+            return;
+        }
+        let was_active = self.engine.is_playing() || self.engine.is_paused();
         self.engine.stop();
+        if was_active {
+            self.playhead_frame = self.play_start_frame as f64;
+        }
         self.status = "Stopped.".to_string();
+    }
+
+    fn start_backing_playback(&mut self, start_frame: usize) -> Result<(), String> {
+        let total = self.project.total_frames();
+        if total == 0 || start_frame >= total {
+            return Ok(());
+        }
+        let has_master_fx = self.project.master_enabled
+            && self.project.master_realtime.iter().any(|slot| !slot.bypass);
+        if has_master_fx {
+            let buffer = self.mix_rendered((0, 0));
+            self.engine.play_with_speed(
+                buffer,
+                self.project.sample_rate,
+                start_frame,
+                None,
+                1.0,
+            )
+        } else {
+            let project = self.rendered_project();
+            let play_tracks: Vec<PlayTrack> = project
+                .tracks
+                .into_iter()
+                .map(|t| PlayTrack {
+                    id: t.id,
+                    channels: t.channels,
+                    offset_frames: t.offset_frames,
+                    gain_db: t.gain_db,
+                    pan: t.pan,
+                    mute: t.mute,
+                    solo: t.solo,
+                    gain_envelope: t.gain_envelope,
+                    pan_envelope: t.pan_envelope,
+                })
+                .collect();
+            self.engine
+                .play_tracks(play_tracks, self.project.sample_rate, start_frame, None, 1.0)
+        }
     }
 
     fn toggle_record(&mut self) {
         if self.engine.is_recording() {
+            // Stop overdub backing playback alongside the recording stream.
+            self.engine.stop();
+            let start_frame = self.engine.recording_start_frame();
+            let used_overdub = self.recording_used_overdub;
+            self.recording_used_overdub = false;
             let name = format!("Recorded Track {}", self.project.tracks.len() + 1);
             match self.engine.stop_recording(name) {
                 Ok(mut track) => {
@@ -1362,18 +1562,72 @@ impl RuAudacityApp {
                             .collect();
                         track.sample_rate = self.project.sample_rate;
                     }
-                    track.offset_frames = self.playhead_frame as usize;
+                    let offset = if used_overdub {
+                        let shift_frames = (self.prefs.recording.latency_compensation_ms as f64
+                            * self.project.sample_rate as f64
+                            / 1000.0)
+                            .round() as i64;
+                        (start_frame as i64 + shift_frames).max(0) as usize
+                    } else {
+                        start_frame
+                    };
+                    track.offset_frames = offset;
+                    let end_frame = track.end_frame();
                     let id = self.project.add_track(track);
                     self.selected_track = Some(id);
+                    self.play_start_frame = offset;
+                    self.playhead_frame = end_frame as f64;
                     self.dirty = true;
-                    self.status = "Recording added as a new track".to_string();
+                    if used_overdub && self.prefs.recording.latency_compensation_ms.abs() >= 0.5 {
+                        self.status = format!(
+                            "Recording added (latency compensated by {:+.0} ms)",
+                            self.prefs.recording.latency_compensation_ms
+                        );
+                    } else {
+                        self.status = "Recording added as a new track".to_string();
+                    }
                 }
                 Err(e) => self.status = e,
             }
         } else {
             self.engine.stop();
-            match self.engine.start_recording() {
-                Ok(()) => self.status = "Recording. Press Record again to stop.".to_string(),
+            self.recording_used_overdub = false;
+            // Original Audacity behavior: with no tracks yet, the first
+            // recording always starts at 00:00.000.
+            let is_first = self.project.tracks.is_empty();
+            let start_frame = if is_first {
+                0
+            } else {
+                self.playhead_frame.max(0.0) as usize
+            };
+            let total_before = self.project.total_frames();
+            match self.engine.start_recording(start_frame) {
+                Ok(()) => {
+                    self.selection = None;
+                    self.selection_anchor = None;
+                    self.drag_cursor_frame = None;
+                    self.playhead_frame = start_frame as f64;
+                    self.play_start_frame = start_frame;
+                    if is_first {
+                        self.scroll_sec = 0.0;
+                    }
+                    if self.overdub && !is_first && start_frame < total_before {
+                        if let Err(e) = self.start_backing_playback(start_frame) {
+                            self.status = format!("Recording (overdub playback failed: {e})");
+                        } else {
+                            self.recording_used_overdub = true;
+                            self.status =
+                                "Recording with overdub playback... Press Record or Stop to finish."
+                                    .to_string();
+                        }
+                    } else if self.overdub && !is_first && start_frame >= total_before {
+                        self.status =
+                            "Recording after end of existing tracks (press Home / click 00:00 first to overdub)."
+                                .to_string();
+                    } else {
+                        self.status = "Recording... Press Record or Stop to finish.".to_string();
+                    }
+                }
                 Err(e) => self.status = e,
             }
         }
@@ -1559,21 +1813,40 @@ impl RuAudacityApp {
     }
 
     fn do_cut(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before editing tracks.".to_string();
+            return;
+        }
         let Some(id) = self.selected_track else {
             return;
         };
         let Some(track) = self.project.track(id).cloned() else {
             return;
         };
+        let Some((sel_start, sel_end)) = self.selection_range() else {
+            self.status = "Select a range on the waveform first, then Cut.".to_string();
+            return;
+        };
         let range = self.local_range(&track);
         if range.0 == range.1 {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
             return;
         }
-        self.snapshot();
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
+        let cut_pos = sel_start.min(sel_end);
+        self.snapshot_named("Cut Selection");
         if let Some(track) = self.project.track_mut(id) {
             self.clipboard = Some(edit::cut_range(track, range));
         }
+        let total = self.project.total_frames();
         self.selection = None;
+        self.selection_anchor = None;
+        self.playhead_frame = cut_pos.min(total) as f64;
+        self.play_start_frame = cut_pos.min(total);
         self.bump(id);
         self.status = "Cut".to_string();
     }
@@ -1591,10 +1864,17 @@ impl RuAudacityApp {
     }
 
     fn do_paste(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before editing tracks.".to_string();
+            return;
+        }
         let Some(clipboard) = self.clipboard.clone() else {
             self.status = "Clipboard is empty".to_string();
             return;
         };
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
         self.snapshot();
         if let Some(id) = self
             .selected_track
@@ -1620,26 +1900,55 @@ impl RuAudacityApp {
     }
 
     fn do_delete(&mut self) {
-        let Some(id) = self.selected_track else {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before editing tracks.".to_string();
+            return;
+        }
+        let Some(id) = self
+            .selected_track
+            .or_else(|| self.project.tracks.first().map(|t| t.id))
+        else {
             return;
         };
         let Some(track) = self.project.track(id).cloned() else {
             return;
         };
-        let range = self.local_range(&track);
-        if range.0 == range.1 {
+        let Some((sel_start, sel_end)) = self.selection_range() else {
+            self.status = "Select a range on the waveform first, then press Delete/Backspace".to_string();
+            return;
+        };
+        if sel_start == sel_end {
             return;
         }
-        self.snapshot();
+        let range = self.local_range(&track);
+        if range.0 == range.1 {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
+            return;
+        }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
+        self.snapshot_named("Delete Selection");
         if let Some(track) = self.project.track_mut(id) {
             edit::delete_range(track, range);
         }
+        let total = self.project.total_frames();
+        let next_pos = sel_start.min(total);
         self.selection = None;
+        self.selection_anchor = None;
+        self.playhead_frame = next_pos as f64;
+        self.play_start_frame = next_pos;
         self.bump(id);
         self.status = "Deleted selection".to_string();
     }
 
     fn do_trim(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before editing tracks.".to_string();
+            return;
+        }
         let Some(id) = self.selected_track else {
             return;
         };
@@ -1651,17 +1960,37 @@ impl RuAudacityApp {
             return;
         }
         let range = self.local_range(&track);
-        self.snapshot();
+        if range.0 == range.1 {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
+            return;
+        }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
+        self.snapshot_named("Trim to Selection");
+        let mut new_offset = track.offset_frames + range.0;
         if let Some(track) = self.project.track_mut(id) {
             edit::trim_to_range(track, range);
+            new_offset = track.offset_frames;
         }
         self.selection = None;
-        self.playhead_frame = 0.0;
+        self.selection_anchor = None;
+        self.playhead_frame = new_offset as f64;
+        self.play_start_frame = new_offset;
         self.bump(id);
         self.status = "Trimmed to selection".to_string();
     }
 
     fn do_silence_selection(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before editing tracks.".to_string();
+            return;
+        }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
         let ids = self.target_track_ids();
         self.snapshot();
         for id in ids {
@@ -1680,6 +2009,10 @@ impl RuAudacityApp {
     }
 
     fn do_split(&mut self) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before splitting tracks.".to_string();
+            return;
+        }
         let Some(id) = self.selected_track else {
             return;
         };
@@ -1691,6 +2024,9 @@ impl RuAudacityApp {
             self.status = "Move the playhead inside the track to split".to_string();
             return;
         }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
         self.snapshot();
         let new_id = self.project.alloc_id();
         let right = {
@@ -1701,6 +2037,333 @@ impl RuAudacityApp {
         self.bump(id);
         self.dirty = true;
         self.status = "Split track at playhead".to_string();
+    }
+
+    fn do_join_clips(&mut self) {
+        let Some(id) = self.selected_track else {
+            self.status = "Select a track first to join clips".to_string();
+            return;
+        };
+        let has_multi = self
+            .project
+            .track(id)
+            .is_some_and(|t| t.clips.len() > 1);
+        if !has_multi {
+            self.status = "Track has nothing to join (need 2+ clips)".to_string();
+            return;
+        }
+        self.snapshot_named("Join Clips");
+        if let Some(track) = self.project.track_mut(id) {
+            let start = track.clips.iter().map(|c| c.start_frames).min().unwrap_or(0);
+            let end = track
+                .clips
+                .iter()
+                .map(|c| c.start_frames + c.length_frames)
+                .max()
+                .unwrap_or(0);
+            let name = track.clips[0].name.clone();
+            track.clips = vec![ClipData {
+                id: 1,
+                name,
+                start_frames: start,
+                length_frames: end - start,
+            }];
+        }
+        self.dirty = true;
+        self.status = "Joined clips on selected track".to_string();
+    }
+
+    fn preview_effect_dialog(&mut self, dialog: &EffectDialog) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before previewing effects.".to_string();
+            return;
+        }
+        let Some(id) = self
+            .selected_track
+            .or_else(|| self.project.tracks.first().map(|t| t.id))
+        else {
+            self.status = "No track to preview".to_string();
+            return;
+        };
+        let Some(orig) = self.project.track(id).cloned() else {
+            return;
+        };
+        if orig.kind != TrackKind::Wave || orig.frames() == 0 {
+            self.status = "Nothing to preview on selected track".to_string();
+            return;
+        }
+        let sr = orig.sample_rate.max(1);
+        let max_len = (sr as usize) * 5;
+        let (s, e) = match self.selection_range() {
+            Some(_) => {
+                let r = self.local_range(&orig);
+                if r.0 == r.1 {
+                    self.status = "Selection does not overlap the selected track.".to_string();
+                    return;
+                }
+                (r.0, r.1.min(r.0 + max_len))
+            }
+            None => {
+                let start = (self.playhead_frame.max(0.0) as usize)
+                    .saturating_sub(orig.offset_frames)
+                    .min(orig.frames().saturating_sub(1));
+                (start, (start + max_len).min(orig.frames()))
+            }
+        };
+        if e <= s {
+            return;
+        }
+        let mut temp = Track::new(
+            orig.id,
+            orig.name.clone(),
+            orig.channels.iter().map(|ch| ch[s..e].to_vec()).collect(),
+            sr,
+        );
+        temp.gain_db = orig.gain_db;
+        temp.pan = orig.pan;
+
+        let kind = dialog.kind;
+        let n = temp.frames();
+        let mut handled = true;
+        match kind {
+            "AI Noise Reduction (RNNoise)" => {
+                quick_fix::ai_denoise_channels(&mut temp.channels, sr, dialog.a.clamp(0.0, 1.0));
+            }
+            "Noise Reduction" => {
+                if let Some(profile) = &self.noise_profile {
+                    spectral::noise_reduction(
+                        &mut temp.channels,
+                        sr,
+                        profile,
+                        NoiseReductionParams {
+                            reduction_db: dialog.a,
+                            sensitivity_db: dialog.b,
+                            freq_smoothing_bands: dialog.c.max(0.0) as usize,
+                            fft_size: 2048,
+                        },
+                    );
+                } else {
+                    self.status = "Capture a noise profile first to preview Noise Reduction."
+                        .to_string();
+                    return;
+                }
+            }
+            "Graphic EQ" => effects2::graphic_eq(&mut temp.channels, sr, &dialog.gains),
+            "Filter Curve EQ" => {
+                if dialog.points.is_empty() {
+                    apply_effect(
+                        &mut temp,
+                        (0, n),
+                        Effect::Eq3Band {
+                            low_db: dialog.a,
+                            mid_db: dialog.b,
+                            high_db: dialog.c,
+                        },
+                    );
+                } else {
+                    effects2::filter_curve_eq(&mut temp.channels, sr, &dialog.points);
+                }
+            }
+            "Repair" => effects2::repair(&mut temp.channels, 0, n),
+            "Studio Fade Out" => effects2::studio_fade_out(&mut temp.channels, 0, n),
+            "Adjustable Fade" => {
+                let dir = if dialog.b >= 0.5 {
+                    FadeDirection::Out
+                } else {
+                    FadeDirection::In
+                };
+                effects2::adjustable_fade(&mut temp.channels, 0, n, dir, dialog.a.max(0.1));
+            }
+            "Delay" => effects2::delay_effect(
+                &mut temp.channels,
+                sr,
+                effects2::DelayParams {
+                    delay_time_sec: dialog.a,
+                    feedback: dialog.b,
+                    mix: dialog.c,
+                    pitch_change_semitones: 0.0,
+                    max_repeats: 64,
+                },
+            ),
+            "Legacy Compressor" => effects2::legacy_compressor(
+                &mut temp.channels,
+                sr,
+                effects2::LegacyCompressorParams {
+                    threshold_db: dialog.a,
+                    noise_floor_db: -40.0,
+                    ratio: dialog.b,
+                    attack_ms: 10.0,
+                    release_ms: 100.0,
+                    makeup_db: dialog.c,
+                },
+            ),
+            "Multiband Compressor" => effects2::multiband_compressor(
+                &mut temp.channels,
+                sr,
+                200.0,
+                4000.0,
+                [CompressorParams {
+                    threshold_db: dialog.a,
+                    ratio: dialog.b,
+                    ..Default::default()
+                }; 3],
+            ),
+            "Lookahead Limiter" => {
+                effects2::lookahead_limiter(&mut temp.channels, sr, dialog.a, 5.0, 100.0)
+            }
+            "Spectral Delete" => {
+                let (low, high) = self
+                    .freq_selection
+                    .unwrap_or((dialog.a.min(dialog.b), dialog.a.max(dialog.b)));
+                spectral::spectral_delete(&mut temp.channels, sr, 0, n, low, high, 2048);
+            }
+            "Spectral Filter" => {
+                let (low, high) = self
+                    .freq_selection
+                    .unwrap_or((dialog.a.min(dialog.b), dialog.a.max(dialog.b)));
+                spectral::spectral_filter(&mut temp.channels, sr, 0, n, low, high, dialog.c, 2048);
+            }
+            "Loudness Normalization" => {
+                spectral::loudness_normalize_lufs(&mut temp.channels, sr, dialog.a, -1.0);
+            }
+            _ => handled = false,
+        }
+        if !handled {
+            let effect = match kind {
+                "Amplify" => Effect::Amplify { db: dialog.a },
+                "Normalize" => Effect::Normalize {
+                    target_db: dialog.a,
+                },
+                "Fade In" => Effect::FadeIn,
+                "Fade Out" => Effect::FadeOut,
+                "Reverse" => Effect::Reverse,
+                "Invert" => Effect::Invert,
+                "Change Speed" => Effect::ChangeSpeed {
+                    factor: dialog.a as f64,
+                },
+                "Change Pitch" => Effect::PitchShift {
+                    semitones: dialog.a as f64,
+                },
+                "Compressor" => Effect::Compressor(CompressorParams {
+                    threshold_db: dialog.a,
+                    ratio: dialog.b,
+                    makeup_db: dialog.c,
+                    ..Default::default()
+                }),
+                "Limiter" => Effect::Limiter {
+                    ceiling_db: dialog.a,
+                },
+                "Noise Gate" => Effect::NoiseGate {
+                    threshold_db: dialog.a,
+                },
+                "Echo" => Effect::Echo {
+                    delay_ms: dialog.a,
+                    feedback: dialog.b,
+                    mix: dialog.c,
+                },
+                "Reverb" => Effect::Reverb {
+                    room_size: dialog.a,
+                    mix: dialog.b,
+                },
+                "Remove DC Offset" => Effect::RemoveDcOffset,
+                "Bass and Treble" => Effect::BassAndTreble {
+                    bass_db: dialog.a,
+                    treble_db: dialog.b,
+                },
+                "Click Removal" => Effect::ClickRemoval {
+                    threshold: dialog.a,
+                },
+                "Clip Fix" => Effect::ClipFix {
+                    threshold: dialog.a,
+                },
+                "Distortion" => Effect::Distortion {
+                    drive_db: dialog.a,
+                    mix: dialog.b,
+                },
+                "Phaser" => Effect::Phaser {
+                    rate_hz: dialog.a,
+                    depth: dialog.b,
+                    feedback: dialog.c,
+                },
+                "Wahwah" => Effect::Wahwah {
+                    rate_hz: dialog.a,
+                    depth: dialog.b,
+                },
+                "Vocoder" => Effect::Vocoder {
+                    carrier_hz: dialog.a,
+                },
+                "Tremolo" => Effect::Tremolo {
+                    rate_hz: dialog.a,
+                    depth: dialog.b,
+                },
+                "High-Pass Filter" => Effect::HighPass { freq: dialog.a },
+                "Low-Pass Filter" => Effect::LowPass { freq: dialog.a },
+                "Notch Filter" => Effect::Notch { freq: dialog.a },
+                _ => {
+                    self.status = format!("Preview not available for {kind}");
+                    return;
+                }
+            };
+            apply_effect(&mut temp, (0, n), effect);
+        }
+        let preview_track = PlayTrack {
+            id: temp.id,
+            channels: temp.channels,
+            offset_frames: 0,
+            gain_db: temp.gain_db,
+            pan: temp.pan,
+            mute: false,
+            solo: false,
+            gain_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
+        };
+        match self.engine.play_tracks(vec![preview_track], sr, 0, None, 1.0) {
+            Ok(()) => {
+                self.status = format!(
+                    "Previewing {kind} ({:.1} s) — project unchanged until you click Apply.",
+                    (e - s) as f64 / sr as f64
+                );
+            }
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn execute_file_action(&mut self, mode: FileMode, path: &Path) {
+        match mode {
+            FileMode::OpenAudio => self.import_audio(path),
+            FileMode::OpenProject => self.open_path(path),
+            FileMode::SaveProject => {
+                let path = if path.extension().is_some() {
+                    path.to_path_buf()
+                } else {
+                    path.with_extension("ruaudacity")
+                };
+                self.save_project_to(&path);
+            }
+            FileMode::ExportMix => self.export_mix_to(path),
+            FileMode::ExportTrack => self.export_track_to(path),
+            FileMode::ExportMultiple => self.export_multiple_to(path),
+            FileMode::SampleData => self.export_sample_data_to(path),
+            FileMode::SaveMidi => self.export_midi_to(path),
+            FileMode::MacroSave => {
+                match Macro::from_text(&self.macro_text.clone())
+                    .and_then(|mac| mac.save_to_path(path))
+                {
+                    Ok(()) => self.status = format!("Saved macro {}", path.display()),
+                    Err(e) => self.status = e,
+                }
+            }
+            FileMode::ImportRaw => self.import_raw(path),
+            FileMode::ExportSelection => self.export_selection_to(path),
+            FileMode::MacroLoad => match Macro::load_from_path(path) {
+                Ok(mac) => {
+                    self.macro_text = mac.to_text();
+                    self.dialog = Some(Dialog::Panel("Macros"));
+                    self.status = format!("Loaded macro {}", mac.name);
+                }
+                Err(e) => self.status = e,
+            },
+        }
     }
 
     fn apply_effect_dialog(&mut self, dialog: &EffectDialog) {
@@ -1808,12 +2471,22 @@ impl RuAudacityApp {
             }
             _ => return,
         };
+        if self.engine.is_recording() {
+            self.status = "Stop recording before applying effects.".to_string();
+            return;
+        }
         let ids = self.target_track_ids();
         if ids.is_empty() {
             self.status = "No track to process".to_string();
             return;
         }
-        self.snapshot();
+        let has_selection = self.selection_range().is_some();
+        let mut applied = 0usize;
+        let mut skipped_non_overlap = 0usize;
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
+        self.snapshot_named(effect.name());
         for id in ids {
             let range = {
                 let Some(track) = self.project.track(id) else {
@@ -1821,19 +2494,33 @@ impl RuAudacityApp {
                 };
                 self.local_range(track)
             };
+            if has_selection && range.0 == range.1 {
+                skipped_non_overlap += 1;
+                continue;
+            }
             if let Some(track) = self.project.track_mut(id) {
                 apply_effect(track, range, effect);
+                applied += 1;
             }
             self.bump(id);
         }
-        self.status = format!("Applied {}", effect.name());
+        if applied == 0 && skipped_non_overlap > 0 {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
+        } else if has_selection {
+            self.status = format!("Applied {} to selection", effect.name());
+        } else {
+            self.status = format!("Applied {} to entire track", effect.name());
+        }
     }
 
     fn apply_new_effect(&mut self, dialog: &EffectDialog) -> bool {
         let kind = dialog.kind;
         if !matches!(
             kind,
-            "Noise Reduction"
+            "AI Noise Reduction (RNNoise)"
+                | "Noise Reduction"
                 | "Graphic EQ"
                 | "Filter Curve EQ"
                 | "Repair"
@@ -1851,6 +2538,10 @@ impl RuAudacityApp {
         ) {
             return false;
         }
+        if self.engine.is_recording() {
+            self.status = "Stop recording before applying effects.".to_string();
+            return true;
+        }
         let ids = self.target_track_ids();
         if ids.is_empty() {
             self.status = "No track to process".to_string();
@@ -1863,6 +2554,27 @@ impl RuAudacityApp {
         if kind == "Crossfade Tracks" && self.project.tracks.len() < 2 {
             self.status = "Crossfade Tracks needs two tracks".to_string();
             return true;
+        }
+        if kind == "Repair" {
+            let max_repair_frames = (self.project.sample_rate as usize).max(1) / 2;
+            match self.selection_range() {
+                None => {
+                    self.status =
+                        "Repair needs a short selection (click or drag over a click/dropout, up to 0.5 s). For background noise, use Quick Fix > Clean Voice (AI - RNNoise)."
+                            .to_string();
+                    return true;
+                }
+                Some((s, e)) if e.saturating_sub(s) > max_repair_frames => {
+                    self.status =
+                        "Selection is too long for Repair (max 0.5 s). For full-track noise cleanup, use Quick Fix > Clean Voice (AI - RNNoise) or Auto Noise Reduction."
+                            .to_string();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
         }
         self.snapshot_named(kind);
         let sr = self.project.sample_rate;
@@ -1885,10 +2597,13 @@ impl RuAudacityApp {
                 }
             }
             self.peak_cache.clear();
+            self.spectrogram_tex_cache.clear();
             self.dirty = true;
             self.status = "Applied Crossfade Tracks".to_string();
             return true;
         }
+        let has_selection = self.selection_range().is_some();
+        let mut applied = 0usize;
         for id in ids {
             let range = {
                 let Some(track) = self.project.track(id) else {
@@ -1896,6 +2611,17 @@ impl RuAudacityApp {
                 };
                 self.local_range(track)
             };
+            if has_selection && range.0 == range.1 {
+                continue;
+            }
+            if kind == "Repair" {
+                if let Some(track) = self.project.track_mut(id) {
+                    effects2::repair(&mut track.channels, range.0, range.1);
+                    applied += 1;
+                }
+                self.bump(id);
+                continue;
+            }
             if let Some(track) = self.project.track_mut(id) {
                 let mut segment: Vec<Vec<f32>> = track
                     .channels
@@ -1903,6 +2629,9 @@ impl RuAudacityApp {
                     .map(|ch| ch[range.0..range.1].to_vec())
                     .collect();
                 match kind {
+                    "AI Noise Reduction (RNNoise)" => {
+                        quick_fix::ai_denoise_channels(&mut segment, sr, dialog.a.clamp(0.0, 1.0));
+                    }
                     "Noise Reduction" => {
                         if let Some(profile) = &self.noise_profile {
                             spectral::noise_reduction(
@@ -2037,10 +2766,17 @@ impl RuAudacityApp {
                     ch.extend_from_slice(&tail);
                 }
                 let _ = new_len;
+                applied += 1;
             }
             self.bump(id);
         }
-        self.status = format!("Applied {kind}");
+        if applied == 0 && has_selection {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
+        } else {
+            self.status = format!("Applied {kind}");
+        }
         true
     }
 
@@ -2180,6 +2916,38 @@ impl RuAudacityApp {
         }
     }
 
+    fn perform_pending_action(&mut self, ctx: &egui::Context, action: PendingAction) {
+        self.engine.stop();
+        match action {
+            PendingAction::Close => {
+                self.dirty = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            PendingAction::NewProject => {
+                self.snapshot();
+                self.project = Project::default();
+                self.project_path = None;
+                self.selected_track = None;
+                self.selection = None;
+                self.selection_anchor = None;
+                self.playhead_frame = 0.0;
+                self.play_start_frame = 0;
+                self.scroll_sec = 0.0;
+                self.peak_cache.clear();
+                self.spectrogram_tex_cache.clear();
+                self.dirty = false;
+                self.status = "New project".to_string();
+            }
+            PendingAction::OpenProject => {
+                self.open_file_dialog(FileMode::OpenProject);
+            }
+            PendingAction::LoadDemo => {
+                self.load_demo();
+            }
+        }
+    }
+
     fn save_project_to(&mut self, path: &Path) {
         match save_project(&self.project, path) {
             Ok(()) => {
@@ -2254,6 +3022,58 @@ impl RuAudacityApp {
                 self.status = format!("Exported selection to {}", path.display());
             }
             Err(e) => self.status = e,
+        }
+    }
+
+    fn run_quick_fix(&mut self, preset: QuickFixPreset) {
+        if self.engine.is_recording() {
+            self.status = "Stop recording before applying Quick Fix.".to_string();
+            return;
+        }
+        let ids = self.target_track_ids();
+        if ids.is_empty() {
+            self.status = "No track to process. Record or import audio first.".to_string();
+            return;
+        }
+        if self.engine.is_playing() || self.engine.is_paused() {
+            self.engine.stop();
+        }
+        let has_selection = self.selection_range().is_some();
+        self.snapshot_named(preset.label());
+        let mut applied = 0usize;
+        let mut last_err: Option<String> = None;
+        for id in ids {
+            let range = {
+                let Some(track) = self.project.track(id) else {
+                    continue;
+                };
+                if track.kind != TrackKind::Wave {
+                    continue;
+                }
+                self.local_range(track)
+            };
+            if has_selection && range.0 == range.1 {
+                continue;
+            }
+            if let Some(track) = self.project.track_mut(id) {
+                match quick_fix::apply_quick_fix(track, range, preset) {
+                    Ok(_) => applied += 1,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            self.bump(id);
+        }
+        if applied > 0 {
+            self.peak_cache.clear();
+            self.spectrogram_tex_cache.clear();
+            self.dirty = true;
+            self.status = format!("Applied Quick Fix: {} ({applied} track(s))", preset.label());
+        } else if has_selection {
+            self.status =
+                "Selection does not overlap the selected track. Click the track with audio."
+                    .to_string();
+        } else if let Some(e) = last_err {
+            self.status = e;
         }
     }
 
@@ -2344,6 +3164,57 @@ impl RuAudacityApp {
         }
     }
 
+    /// Render one track's audio over local `range` with its realtime effect
+    /// stack, track gain, gain/pan automation envelopes, and pan applied.
+    /// Keeps mono tracks mono when centered, and promotes to stereo when
+    /// panned off-center so exported stems match playback.
+    fn render_track_channels(
+        track: &Track,
+        range: (usize, usize),
+    ) -> Vec<Vec<f32>> {
+        let mut rendered = track.clone();
+        if rendered.realtime_enabled {
+            for slot in rendered.realtime.clone() {
+                if !slot.bypass {
+                    Self::apply_slot_to_track(&mut rendered, &slot);
+                }
+            }
+        }
+        let frames_total = rendered.frames();
+        let start = range.0.min(frames_total);
+        let end = range.1.min(frames_total).max(start);
+        let len = end - start;
+        let base_gain = dsp::db_to_gain(rendered.gain_db);
+        let has_pan = rendered.pan.abs() > 0.0001 || !rendered.pan_envelope.is_empty();
+
+        if rendered.channels.len() == 1 && !has_pan {
+            let mut ch = Vec::with_capacity(len);
+            for src in start..end {
+                let env_gain =
+                    ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src).unwrap_or(1.0);
+                ch.push(rendered.channels[0][src] * base_gain * env_gain);
+            }
+            vec![ch]
+        } else {
+            let mut left = Vec::with_capacity(len);
+            let mut right = Vec::with_capacity(len);
+            for src in start..end {
+                let env_gain =
+                    ruaudacity_core::mix::envelope_value(&rendered.gain_envelope, src).unwrap_or(1.0);
+                let pan = ruaudacity_core::mix::envelope_value(&rendered.pan_envelope, src)
+                    .unwrap_or(rendered.pan)
+                    .clamp(-1.0, 1.0);
+                let (pan_r, pan_l) = ((pan + 1.0) * std::f32::consts::FRAC_PI_4).sin_cos();
+                let g = base_gain * env_gain;
+                let s0 = rendered.channels.first().map(|c| c[src]).unwrap_or(0.0);
+                let s1 = rendered.channels.get(1).map(|c| c[src]).unwrap_or(s0);
+                left.push(s0 * g * pan_l * std::f32::consts::SQRT_2);
+                right.push(s1 * g * pan_r * std::f32::consts::SQRT_2);
+            }
+            vec![left, right]
+        }
+    }
+
     fn export_track_to(&mut self, path: &Path) {
         let Some(id) = self.selected_track else {
             self.status = "Select a track to export".to_string();
@@ -2353,11 +3224,7 @@ impl RuAudacityApp {
             return;
         };
         let range = self.local_range(&track);
-        let channels: Vec<Vec<f32>> = track
-            .channels
-            .iter()
-            .map(|ch| ch[range.0..range.1].to_vec())
-            .collect();
+        let channels = Self::render_track_channels(&track, range);
         match encode::export_audio(
             path,
             &channels,
@@ -2374,7 +3241,6 @@ impl RuAudacityApp {
     }
 
     fn export_multiple_to(&mut self, prefix_path: &Path) {
-        let rendered = self.rendered_project();
         let dir = prefix_path
             .parent()
             .map(|p| p.to_path_buf())
@@ -2386,7 +3252,7 @@ impl RuAudacityApp {
             .to_string();
         let mut count = 0;
         let mut errors = Vec::new();
-        for track in &rendered.tracks {
+        for track in &self.project.tracks {
             if track.kind == TrackKind::Time {
                 continue;
             }
@@ -2402,9 +3268,10 @@ impl RuAudacityApp {
                 })
                 .collect();
             let path = dir.join(format!("{prefix}{safe}.wav"));
+            let channels = Self::render_track_channels(track, (0, track.frames()));
             match encode::export_audio(
                 &path,
-                &track.channels,
+                &channels,
                 track.sample_rate,
                 &self.project_metadata(),
                 &self.export_options(),
@@ -2511,7 +3378,17 @@ impl RuAudacityApp {
     }
 
     fn open_file_dialog(&mut self, mode: FileMode) {
-        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if dir == Path::new("/") {
+            if let Ok(home) = std::env::var("HOME") {
+                let docs = PathBuf::from(&home).join("Documents");
+                dir = if docs.is_dir() {
+                    docs
+                } else {
+                    PathBuf::from(home)
+                };
+            }
+        }
         let filename = match mode {
             FileMode::SaveProject => format!("{}.ruaudacity", self.project.name),
             FileMode::ExportMix => format!("{}.wav", self.project.name),
@@ -2562,6 +3439,7 @@ impl RuAudacityApp {
             "Vocoder" => (110.0, 0.0, 0.0),
             "Wahwah" => (1.0, 0.8, 0.0),
             "Noise Reduction" => (12.0, 6.0, 3.0),
+            "AI Noise Reduction (RNNoise)" => (0.85, 0.0, 0.0),
             "Adjustable Fade" => (1.0, 1.0, 0.0),
             "Crossfade Clips" => (1.0, 0.0, 0.0),
             "Delay" => (0.5, 0.5, 1.0),
@@ -2643,6 +3521,7 @@ const REALTIME_EFFECTS: &[(&str, &[f32])] = &[
     ("Compressor", &[-18.0, 4.0, 0.0]),
     ("Limiter", &[-1.0]),
     ("Noise Gate", &[-40.0]),
+    ("AI Noise Reduction (RNNoise)", &[0.85]),
     ("Echo", &[250.0, 0.4, 0.3]),
     ("Reverb", &[0.6, 0.3]),
     ("Bass and Treble", &[0.0, 0.0]),
@@ -2729,7 +3608,7 @@ impl eframe::App for RuAudacityApp {
         if self.theme_applied != Some(self.prefs.interface.theme) {
             let visuals = match self.prefs.interface.theme {
                 Theme::Light => light_visuals(),
-                Theme::Dark => egui::Visuals::dark(),
+                Theme::Dark => dark_visuals(),
                 Theme::HighContrast => {
                     let mut v = egui::Visuals::dark();
                     v.panel_fill = egui::Color32::BLACK;
@@ -2767,28 +3646,89 @@ impl eframe::App for RuAudacityApp {
         // Unconditional request_repaint here previously kept the whole
         // interface redrawing at full rate and burned about half a CPU
         // core while idle (see docs/BENCHMARKS.md).
-        const TRANSPORT_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
-        if self.engine.is_playing() {
-            self.playhead_frame = self.engine.position_frames();
-            ctx.request_repaint_after(TRANSPORT_FRAME);
+        // Handle drag-and-drop file imports anywhere on the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            for path in dropped {
+                self.open_path(&path);
+            }
+            self.show_home = false;
         }
-        if self.engine.take_finished() {
-            self.status = "Playback finished".to_string();
+        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::ConfirmUnsaved(PendingAction::Close));
         }
+        const TRANSPORT_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
         if self.engine.is_recording() {
+            if let Some(err) = self.engine.take_recording_error() {
+                self.status = err;
+            }
+            if self.engine.take_finished() {
+                // Backing overdub playback finished; keep recording cleanly.
+                self.engine.stop();
+            }
+            let elapsed = self.engine.recording_elapsed_sec();
+            let sr = self.project.sample_rate as f64;
+            self.playhead_frame = self.engine.recording_start_frame() as f64 + elapsed * sr;
+            let tenth = (elapsed * 10.0).floor() as u64;
+            if tenth != self.last_rec_tenth {
+                self.last_rec_tenth = tenth;
+                let mins = (elapsed / 60.0) as u64;
+                let secs = elapsed % 60.0;
+                let mode_tag = if self.engine.is_playing() {
+                    " (overdub)"
+                } else {
+                    ""
+                };
+                self.status = format!(
+                    "Recording{mode_tag} {mins:02}:{secs:04.1} — {} ({} ch, {} Hz). Press Record or Stop to finish.",
+                    self.engine.input_name,
+                    self.engine.recording_channels(),
+                    self.engine.recording_sample_rate()
+                );
+            }
             ctx.request_repaint_after(TRANSPORT_FRAME);
+        } else {
+            self.last_rec_tenth = u64::MAX;
+            if self.engine.is_playing() {
+                self.playhead_frame = self.engine.position_frames();
+                ctx.request_repaint_after(TRANSPORT_FRAME);
+            }
+            if self.engine.take_finished() {
+                self.engine.stop();
+                self.playhead_frame = self.play_start_frame as f64;
+                self.status = "Playback finished".to_string();
+            }
+            if self.engine.is_monitoring() {
+                if let Some(err) = self.engine.take_recording_error() {
+                    self.engine.stop_monitoring();
+                    self.status = err;
+                } else {
+                    ctx.request_repaint_after(TRANSPORT_FRAME);
+                }
+            }
         }
         let (level_l, level_r) = if self.engine.is_recording() {
-            let level = self.engine.recording_level();
-            (level, level)
-        } else {
+            self.engine.recording_levels()
+        } else if self.engine.is_playing() {
             self.engine.levels()
+        } else if self.engine.is_monitoring() {
+            self.engine.monitor_levels()
+        } else {
+            (0.0, 0.0)
         };
         self.meter_l = (self.meter_l * 0.85).max(level_l);
         self.meter_r = (self.meter_r * 0.85).max(level_r);
         if (self.meter_l > 0.001 || self.meter_r > 0.001)
             && !self.engine.is_playing()
             && !self.engine.is_recording()
+            && !self.engine.is_monitoring()
         {
             // Meter fall-off after transport stops: animate the decay,
             // then snap to zero so the interface can go fully idle.
@@ -2809,7 +3749,7 @@ impl eframe::App for RuAudacityApp {
         // title command every frame generates window-system events that
         // schedule yet another frame, a self-sustaining repaint loop.
         let title = format!(
-            "ruAudacity - {}{}",
+            "OpenWave - {}{}",
             self.project.name,
             if self.dirty { " *" } else { "" }
         );
@@ -2840,6 +3780,9 @@ impl eframe::App for RuAudacityApp {
 
 impl RuAudacityApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
         // Custom bindings from Preferences > Shortcuts, e.g. Play=F5.
         let custom: Vec<(String, String)> = self
             .prefs
@@ -2867,8 +3810,20 @@ impl RuAudacityApp {
                 "P" => egui::Key::P,
                 _ => continue,
             };
+            let need_cmd = parts.iter().any(|p| {
+                p.eq_ignore_ascii_case("cmd") || p.eq_ignore_ascii_case("command")
+            });
             let need_ctrl = parts.iter().any(|p| p.eq_ignore_ascii_case("ctrl"));
-            let pressed = ctx.input(|i| i.key_pressed(key) && (!need_ctrl || i.modifiers.ctrl));
+            let pressed = ctx.input(|i| {
+                let mod_ok = if need_cmd {
+                    i.modifiers.command
+                } else if need_ctrl {
+                    i.modifiers.command || i.modifiers.ctrl
+                } else {
+                    true
+                };
+                i.key_pressed(key) && mod_ok
+            });
             if pressed {
                 match action.as_str() {
                     "Play" => self.play(),
@@ -2887,7 +3842,6 @@ impl RuAudacityApp {
                 }
             }
         }
-        let text_focused = ctx.memory(|m| m.focused().is_some());
         let (
             space,
             ctrl_z,
@@ -2903,24 +3857,43 @@ impl RuAudacityApp {
             home,
             end,
             ctrl_b,
+            key_r,
+            key_p,
+            cmd_l,
+            shift_space,
+            zoom_in_key,
+            zoom_out_key,
+            zoom_fit_key,
+            cmd_j,
         ) = ctx.input(|i| {
             (
-                i.key_pressed(egui::Key::Space),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::Z),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::Y),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::X),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::C),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::V),
-                i.key_pressed(egui::Key::Delete),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::A),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::S),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::O),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::E),
+                i.key_pressed(egui::Key::Space) && !i.modifiers.shift,
+                i.modifiers.command && i.key_pressed(egui::Key::Z),
+                i.modifiers.command && i.key_pressed(egui::Key::Y),
+                i.modifiers.command && i.key_pressed(egui::Key::X),
+                i.modifiers.command && i.key_pressed(egui::Key::C),
+                i.modifiers.command && i.key_pressed(egui::Key::V),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                i.modifiers.command && i.key_pressed(egui::Key::A),
+                i.modifiers.command && i.key_pressed(egui::Key::S),
+                i.modifiers.command && i.key_pressed(egui::Key::O),
+                i.modifiers.command && i.key_pressed(egui::Key::E),
                 i.key_pressed(egui::Key::Home),
                 i.key_pressed(egui::Key::End),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::B),
+                i.modifiers.command && i.key_pressed(egui::Key::B),
+                !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::R),
+                !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::P),
+                i.modifiers.command && i.key_pressed(egui::Key::L),
+                i.modifiers.shift && i.key_pressed(egui::Key::Space),
+                i.modifiers.command && i.key_pressed(egui::Key::Num1),
+                i.modifiers.command && i.key_pressed(egui::Key::Num3),
+                i.modifiers.command && i.key_pressed(egui::Key::F),
+                i.modifiers.command && i.key_pressed(egui::Key::J),
             )
         });
+        if cmd_j {
+            self.do_join_clips();
+        }
         if ctrl_z {
             self.undo();
         }
@@ -2964,30 +3937,60 @@ impl RuAudacityApp {
             self.dirty = true;
             self.status = "Label added at playhead".to_string();
         }
-        if text_focused {
-            return;
-        }
         if space {
-            if self.engine.is_playing() || self.engine.is_paused() {
-                self.engine.pause();
-                self.status = if self.engine.is_paused() {
-                    "Paused".into()
-                } else {
-                    "Playing".into()
-                };
+            if self.engine.is_recording() || self.engine.is_playing() || self.engine.is_paused() {
+                self.stop();
             } else {
                 self.play();
             }
         }
+        if shift_space {
+            self.loop_enabled = !self.loop_enabled;
+            if self.loop_enabled && !self.engine.is_playing() && !self.engine.is_recording() {
+                self.play();
+            } else {
+                self.status = if self.loop_enabled {
+                    "Loop on".into()
+                } else {
+                    "Loop off".into()
+                };
+            }
+        }
+        if key_p && (self.engine.is_playing() || self.engine.is_paused()) {
+            self.engine.pause();
+            self.status = if self.engine.is_paused() {
+                "Paused".into()
+            } else {
+                "Playing.".into()
+            };
+        }
         if delete {
             self.do_delete();
         }
+        if cmd_l {
+            self.do_silence_selection();
+        }
         if home {
             self.playhead_frame = 0.0;
+            self.play_start_frame = 0;
             self.scroll_sec = 0.0;
         }
         if end {
-            self.playhead_frame = self.project.total_frames() as f64;
+            let e = self.project.total_frames();
+            self.playhead_frame = e as f64;
+            self.play_start_frame = e;
+        }
+        if key_r {
+            self.toggle_record();
+        }
+        if zoom_in_key {
+            self.px_per_sec = (self.px_per_sec * 1.5).min(MAX_PX_PER_SEC);
+        }
+        if zoom_out_key {
+            self.px_per_sec = (self.px_per_sec / 1.5).max(2.0);
+        }
+        if zoom_fit_key {
+            self.zoom_fit(1080.0);
         }
     }
 
@@ -2996,15 +3999,11 @@ impl RuAudacityApp {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.selectable_label(false, "New").clicked() {
-                        self.snapshot();
-                        self.project = Project::default();
-                        self.project_path = None;
-                        self.selected_track = None;
-                        self.selection = None;
-                        self.playhead_frame = 0.0;
-                        self.peak_cache.clear();
-                        self.dirty = false;
-                        self.status = "New project".to_string();
+                        if self.dirty {
+                            self.dialog = Some(Dialog::ConfirmUnsaved(PendingAction::NewProject));
+                        } else {
+                            self.perform_pending_action(ctx, PendingAction::NewProject);
+                        }
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Home Screen").clicked() {
@@ -3017,11 +4016,19 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Open Project...").clicked() {
-                        self.open_file_dialog(FileMode::OpenProject);
+                        if self.dirty {
+                            self.dialog = Some(Dialog::ConfirmUnsaved(PendingAction::OpenProject));
+                        } else {
+                            self.open_file_dialog(FileMode::OpenProject);
+                        }
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Load Demo Project").clicked() {
-                        self.load_demo();
+                        if self.dirty {
+                            self.dialog = Some(Dialog::ConfirmUnsaved(PendingAction::LoadDemo));
+                        } else {
+                            self.load_demo();
+                        }
                         ui.close_menu();
                     }
                     ui.menu_button("Recent Files", |ui| {
@@ -3083,7 +4090,13 @@ impl RuAudacityApp {
                     }
                     ui.separator();
                     if ui.selectable_label(false, "Exit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if self.dirty {
+                            self.dialog = Some(Dialog::ConfirmUnsaved(PendingAction::Close));
+                        } else {
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.close_menu();
                     }
                 });
                 ui.menu_button("Edit", |ui| {
@@ -3131,6 +4144,7 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Preferences...").clicked() {
+                        self.engine.refresh_devices();
                         self.dialog = Some(Dialog::Panel("Preferences"));
                         ui.close_menu();
                     }
@@ -3156,7 +4170,7 @@ impl RuAudacityApp {
                 });
                 ui.menu_button("View", |ui| {
                     if ui.selectable_label(false, "Zoom In").clicked() {
-                        self.px_per_sec = (self.px_per_sec * 1.5).min(4000.0);
+                        self.px_per_sec = (self.px_per_sec * 1.5).min(MAX_PX_PER_SEC);
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Zoom Out").clicked() {
@@ -3175,7 +4189,7 @@ impl RuAudacityApp {
                             }
                             None => {
                                 self.zoom_toggle_prev = Some(self.px_per_sec);
-                                self.px_per_sec = (self.px_per_sec * 4.0).min(4000.0);
+                                self.px_per_sec = (self.px_per_sec * 4.0).min(MAX_PX_PER_SEC);
                             }
                         }
                         ui.close_menu();
@@ -3245,11 +4259,14 @@ impl RuAudacityApp {
                     }
                     if ui.selectable_label(false, "Skip to Start (Home)").clicked() {
                         self.playhead_frame = 0.0;
+                        self.play_start_frame = 0;
                         self.scroll_sec = 0.0;
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Skip to End (End)").clicked() {
-                        self.playhead_frame = self.project.total_frames() as f64;
+                        let e = self.project.total_frames();
+                        self.playhead_frame = e as f64;
+                        self.play_start_frame = e;
                         ui.close_menu();
                     }
                 });
@@ -3373,7 +4390,7 @@ impl RuAudacityApp {
                         self.dirty = true;
                         ui.close_menu();
                     }
-                    if ui.selectable_label(false, "Align Tracks End to End").clicked() {
+                    if ui.selectable_label(false, "Align Track Ends").clicked() {
                         self.snapshot();
                         let total = self.project.total_frames();
                         for track in &mut self.project.tracks {
@@ -3384,18 +4401,7 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Join Clips (selected track)").clicked() {
-                        if let Some(id) = self.selected_track {
-                            self.snapshot();
-                            if let Some(track) = self.project.track_mut(id) {
-                                if track.clips.len() > 1 {
-                                    let start = track.clips.iter().map(|c| c.start_frames).min().unwrap_or(0);
-                                    let end = track.clips.iter().map(|c| c.start_frames + c.length_frames).max().unwrap_or(0);
-                                    let name = track.clips[0].name.clone();
-                                    track.clips = vec![ClipData { id: 1, name, start_frames: start, length_frames: end - start }];
-                                }
-                            }
-                            self.dirty = true;
-                        }
+                        self.do_join_clips();
                         ui.close_menu();
                     }
                     if ui.selectable_label(false, "Disjoin Clips at Silences (selected track)").clicked() {
@@ -3435,7 +4441,7 @@ impl RuAudacityApp {
                             let target = self.project.sample_rate;
                             if let Some(track) = self.project.track_mut(id) {
                                 if track.sample_rate != target && track.sample_rate > 0 {
-                                    let ratio = track.sample_rate as f64 / target as f64;
+                                    let ratio = target as f64 / track.sample_rate as f64;
                                     for ch in &mut track.channels {
                                         *ch = dsp::resample(ch, ratio);
                                     }
@@ -3448,23 +4454,41 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.selectable_label(false, "Stereo to Mono").clicked() {
+                    if ui.selectable_label(false, "Stereo to Mono (Mix to Center)").clicked() {
                         if let Some(id) = self.selected_track {
-                            self.snapshot();
-                            if let Some(track) = self.project.track_mut(id) {
-                                apply_effect(track, (0, 0), Effect::StereoToMono);
+                            let is_stereo = self
+                                .project
+                                .track(id)
+                                .is_some_and(|t| t.channel_count() > 1);
+                            if is_stereo {
+                                self.snapshot();
+                                if let Some(track) = self.project.track_mut(id) {
+                                    apply_effect(track, (0, 0), Effect::StereoToMono);
+                                }
+                                self.bump(id);
+                                self.status = "Converted stereo track to centered mono (both ears)".to_string();
+                            } else {
+                                self.status = "Selected track is already mono".to_string();
                             }
-                            self.bump(id);
                         }
                         ui.close_menu();
                     }
-                    if ui.selectable_label(false, "Mono to Stereo").clicked() {
+                    if ui.selectable_label(false, "Mono to Stereo (Duplicate to L+R)").clicked() {
                         if let Some(id) = self.selected_track {
-                            self.snapshot();
-                            if let Some(track) = self.project.track_mut(id) {
-                                apply_effect(track, (0, 0), Effect::MonoToStereo);
+                            let is_mono = self
+                                .project
+                                .track(id)
+                                .is_some_and(|t| t.channel_count() == 1);
+                            if is_mono {
+                                self.snapshot();
+                                if let Some(track) = self.project.track_mut(id) {
+                                    apply_effect(track, (0, 0), Effect::MonoToStereo);
+                                }
+                                self.bump(id);
+                                self.status = "Converted mono track to stereo (L+R)".to_string();
+                            } else {
+                                self.status = "Selected track is already stereo".to_string();
                             }
-                            self.bump(id);
                         }
                         ui.close_menu();
                     }
@@ -3507,8 +4531,22 @@ impl RuAudacityApp {
                     }
                 });
                 ui.menu_button("Effect", |ui| {
+                    ui.menu_button("Quick Fix (1-Click)", |ui| {
+                        for preset in QuickFixPreset::ALL {
+                            if ui
+                                .selectable_label(false, preset.label())
+                                .on_hover_text(preset.description())
+                                .clicked()
+                            {
+                                self.run_quick_fix(preset);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.separator();
                     for kind in [
                         "Adjustable Fade",
+                        "AI Noise Reduction (RNNoise)",
                         "Amplify",
                         "Auto Duck",
                         "Bass and Treble",
@@ -3653,11 +4691,12 @@ impl RuAudacityApp {
                 });
                 ui.menu_button("Tools", |ui| {
                     if ui.selectable_label(false, "Device Info").clicked() {
+                        self.engine.refresh_devices();
                         let text = self.engine.device_info();
                         self.dialog = Some(Dialog::Info("Device Info".to_string(), text));
                         ui.close_menu();
                     }
-                    if ui.selectable_label(false, "Add Label at Playhead\tCtrl+B").clicked() {
+                    if ui.selectable_label(false, format!("Add Label at Playhead\t{MOD_KEY}+B")).clicked() {
                         let label = format!("Label {}", self.project.markers.len() + 1);
                         self.snapshot();
                         self.project.markers.push(Marker {
@@ -3693,15 +4732,7 @@ impl RuAudacityApp {
                         self.dialog = Some(Dialog::Shortcuts);
                         ui.close_menu();
                     }
-                    if ui.selectable_label(false, "Check for Updates").clicked() {
-                        self.status = match compat::check_for_updates() {
-                            Ok(UpdateStatus::UpToDate { current, latest }) => format!("ruAudacity {current} is up to date (latest {latest})."),
-                            Ok(UpdateStatus::UpdateAvailable { current, latest, release_url }) => format!("Update available: {current} -> {latest}. {}", release_url.as_deref().unwrap_or("")),
-                            Err(e) => format!("Update check failed (offline?): {e}"),
-                        };
-                        ui.close_menu();
-                    }
-                    if ui.selectable_label(false, "About ruAudacity").clicked() {
+                    if ui.selectable_label(false, "About OpenWave").clicked() {
                         self.dialog = Some(Dialog::About);
                         ui.close_menu();
                     }
@@ -3715,25 +4746,55 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
     let size = egui::vec2(50.0, 42.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
-    let fill = if active {
-        egui::Color32::from_rgb(205, 224, 248)
+    let dark = ui.visuals().dark_mode;
+    let fill = if active && kind == "record" {
+        if dark {
+            egui::Color32::from_rgb(125, 36, 36)
+        } else {
+            egui::Color32::from_rgb(255, 210, 210)
+        }
+    } else if active {
+        if dark {
+            egui::Color32::from_rgb(54, 88, 140)
+        } else {
+            egui::Color32::from_rgb(205, 224, 248)
+        }
     } else if response.is_pointer_button_down_on() {
-        egui::Color32::from_rgb(205, 218, 238)
+        if dark {
+            egui::Color32::from_rgb(66, 76, 98)
+        } else {
+            egui::Color32::from_rgb(205, 218, 238)
+        }
     } else if response.hovered() {
-        egui::Color32::from_rgb(232, 238, 248)
+        if dark {
+            egui::Color32::from_rgb(58, 64, 80)
+        } else {
+            egui::Color32::from_rgb(232, 238, 248)
+        }
+    } else if dark {
+        egui::Color32::from_rgb(44, 48, 59)
     } else {
         egui::Color32::from_rgb(240, 240, 240)
     };
-    let border = if active {
-        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(70, 120, 190))
+    let border = if active && kind == "record" {
+        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(235, 70, 70))
+    } else if active {
+        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(90, 155, 240))
+    } else if dark {
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 82, 98))
     } else {
         egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150))
     };
     painter.rect(rect, 4.0, fill, border);
     let c = rect.center();
+    let ink = if dark {
+        egui::Color32::from_rgb(225, 230, 240)
+    } else {
+        egui::Color32::from_rgb(25, 25, 25)
+    };
     match kind {
         "pause" => {
-            let blue = egui::Color32::from_rgb(25, 25, 25);
+            let blue = ink;
             painter.rect_filled(
                 egui::Rect::from_min_size(c + egui::vec2(-8.0, -9.0), egui::vec2(6.0, 18.0)),
                 1.0,
@@ -3746,7 +4807,11 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
             );
         }
         "play" => {
-            let green = egui::Color32::from_rgb(30, 160, 60);
+            let green = if dark {
+                egui::Color32::from_rgb(70, 210, 105)
+            } else {
+                egui::Color32::from_rgb(30, 160, 60)
+            };
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     c + egui::vec2(-7.0, -10.0),
@@ -3761,11 +4826,15 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
             painter.rect_filled(
                 egui::Rect::from_center_size(c, egui::vec2(15.0, 15.0)),
                 1.0,
-                egui::Color32::from_rgb(25, 25, 25),
+                ink,
             );
         }
         "skip_start" => {
-            let color = egui::Color32::from_rgb(70, 70, 70);
+            let color = if dark {
+                egui::Color32::from_rgb(198, 204, 218)
+            } else {
+                egui::Color32::from_rgb(70, 70, 70)
+            };
             painter.rect_filled(
                 egui::Rect::from_min_size(c + egui::vec2(-11.0, -9.0), egui::vec2(4.0, 18.0)),
                 0.0,
@@ -3782,7 +4851,11 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
             ));
         }
         "skip_end" => {
-            let color = egui::Color32::from_rgb(70, 70, 70);
+            let color = if dark {
+                egui::Color32::from_rgb(198, 204, 218)
+            } else {
+                egui::Color32::from_rgb(70, 70, 70)
+            };
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     c + egui::vec2(-9.0, -9.0),
@@ -3799,7 +4872,12 @@ fn transport_button(ui: &mut egui::Ui, kind: &str, active: bool) -> egui::Respon
             );
         }
         "record" => {
-            painter.circle_filled(c, 9.0, egui::Color32::from_rgb(198, 96, 96));
+            let color = if active {
+                egui::Color32::from_rgb(220, 35, 35)
+            } else {
+                egui::Color32::from_rgb(198, 96, 96)
+            };
+            painter.circle_filled(c, 9.0, color);
         }
         "loop" => {
             let color = if active {
@@ -4069,9 +5147,36 @@ fn draw_icon(painter: &egui::Painter, rect: egui::Rect, kind: &str, ink: egui::C
 
 /// Small pictogram button with hover, pressed, and active states.
 fn icon_button(ui: &mut egui::Ui, kind: &str, active: bool, size: egui::Vec2) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
-    let (fill, border, ink) = if active {
+    let (fill, border, ink) = if dark {
+        if active {
+            (
+                egui::Color32::from_rgb(54, 88, 140),
+                egui::Color32::from_rgb(90, 155, 240),
+                egui::Color32::from_rgb(235, 242, 255),
+            )
+        } else if response.is_pointer_button_down_on() {
+            (
+                egui::Color32::from_rgb(66, 76, 98),
+                egui::Color32::from_rgb(90, 98, 118),
+                egui::Color32::from_rgb(230, 234, 244),
+            )
+        } else if response.hovered() {
+            (
+                egui::Color32::from_rgb(58, 64, 80),
+                egui::Color32::from_rgb(90, 98, 118),
+                egui::Color32::from_rgb(230, 234, 244),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(44, 48, 59),
+                egui::Color32::from_rgb(76, 82, 98),
+                egui::Color32::from_rgb(205, 212, 224),
+            )
+        }
+    } else if active {
         (
             egui::Color32::from_rgb(205, 224, 248),
             egui::Color32::from_rgb(70, 120, 190),
@@ -4108,16 +5213,29 @@ fn icon_button(ui: &mut egui::Ui, kind: &str, active: bool, size: egui::Vec2) ->
 /// Pictogram button without a box, like the track panel close and
 /// chevron in the reference. A light fill appears on hover only.
 fn plain_icon_button(ui: &mut egui::Ui, kind: &str, size: egui::Vec2) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
     if response.hovered() {
-        painter.rect_filled(rect, 3.0, egui::Color32::from_rgb(232, 238, 248));
+        painter.rect_filled(
+            rect,
+            3.0,
+            if dark {
+                egui::Color32::from_rgb(64, 72, 92)
+            } else {
+                egui::Color32::from_rgb(232, 238, 248)
+            },
+        );
     }
     draw_icon(
         painter,
         rect.shrink(2.0),
         kind,
-        egui::Color32::from_rgb(70, 70, 80),
+        if dark {
+            egui::Color32::from_rgb(205, 212, 224)
+        } else {
+            egui::Color32::from_rgb(70, 70, 80)
+        },
     );
     response
 }
@@ -4130,37 +5248,46 @@ fn wide_icon_button(
     label: &str,
     size: egui::Vec2,
 ) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
-    let fill = if response.is_pointer_button_down_on() {
+    let fill = if dark {
+        if response.is_pointer_button_down_on() {
+            egui::Color32::from_rgb(66, 76, 98)
+        } else if response.hovered() {
+            egui::Color32::from_rgb(58, 64, 80)
+        } else {
+            egui::Color32::from_rgb(44, 48, 59)
+        }
+    } else if response.is_pointer_button_down_on() {
         egui::Color32::from_rgb(205, 218, 238)
     } else if response.hovered() {
         egui::Color32::from_rgb(232, 238, 248)
     } else {
         egui::Color32::from_rgb(240, 240, 240)
     };
-    painter.rect(
-        rect,
-        3.0,
-        fill,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(165, 165, 165)),
-    );
+    let border = if dark {
+        egui::Color32::from_rgb(76, 82, 98)
+    } else {
+        egui::Color32::from_rgb(165, 165, 165)
+    };
+    let ink = if dark {
+        egui::Color32::from_rgb(220, 226, 236)
+    } else {
+        egui::Color32::from_rgb(35, 35, 35)
+    };
+    painter.rect(rect, 3.0, fill, egui::Stroke::new(1.0_f32, border));
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 13.0, rect.center().y),
         egui::vec2(18.0, 18.0),
     );
-    draw_icon(
-        painter,
-        icon_rect,
-        kind,
-        egui::Color32::from_rgb(60, 60, 60),
-    );
+    draw_icon(painter, icon_rect, kind, ink);
     painter.text(
         egui::pos2(rect.left() + 25.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(11.5),
-        egui::Color32::from_rgb(35, 35, 35),
+        ink,
     );
     response
 }
@@ -4298,22 +5425,38 @@ fn truncated_label(ui: &mut egui::Ui, width: f32, text: &str, size: f32, color: 
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(size);
-    let mut shown = text.to_string();
-    while painter
-        .layout_no_wrap(shown.clone(), font.clone(), color)
+    let shown = if painter
+        .layout_no_wrap(text.to_string(), font.clone(), color)
         .size()
         .x
-        > width
-        && shown.chars().count() > 1
+        <= width
     {
-        shown.pop();
-        if !shown.ends_with("...") {
-            shown.push_str("...");
-        } else {
-            shown.truncate(shown.len() - 4);
-            shown.push_str("...");
+        text.to_string()
+    } else {
+        let chars: Vec<char> = text.chars().collect();
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        let mut best = String::from("...");
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let mut candidate: String = chars[..mid].iter().collect();
+            candidate.push_str("...");
+            if painter
+                .layout_no_wrap(candidate.clone(), font.clone(), color)
+                .size()
+                .x
+                <= width
+            {
+                best = candidate;
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
         }
-    }
+        best
+    };
     painter.text(
         egui::pos2(rect.left(), rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -4373,27 +5516,46 @@ fn track_toggle(
     active_fill: egui::Color32,
     width: f32,
 ) -> bool {
+    let dark = ui.visuals().dark_mode;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::click());
     let painter = ui.painter();
     let fill = if active {
         active_fill
+    } else if dark {
+        if response.hovered() {
+            egui::Color32::from_rgb(64, 72, 92)
+        } else {
+            egui::Color32::from_rgb(52, 56, 68)
+        }
     } else if response.hovered() {
         egui::Color32::from_rgb(238, 242, 250)
     } else {
         egui::Color32::from_rgb(246, 246, 246)
     };
+    let text_color = if active || !dark {
+        egui::Color32::from_rgb(28, 28, 32)
+    } else {
+        egui::Color32::from_rgb(220, 226, 236)
+    };
     painter.rect(
         rect,
         2.0,
         fill,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140)),
+        egui::Stroke::new(
+            1.0_f32,
+            if dark {
+                egui::Color32::from_rgb(78, 84, 100)
+            } else {
+                egui::Color32::from_rgb(140, 140, 140)
+            },
+        ),
     );
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(11.0),
-        egui::Color32::from_rgb(35, 35, 35),
+        text_color,
     );
     response.clicked()
 }
@@ -4408,6 +5570,12 @@ fn track_slider(
     right: &str,
 ) -> bool {
     let mut changed = false;
+    let dark = ui.visuals().dark_mode;
+    let text_color = if dark {
+        egui::Color32::from_rgb(205, 212, 228)
+    } else {
+        egui::Color32::from_rgb(70, 70, 70)
+    };
     ui.horizontal(|ui| {
         ui.allocate_exact_size(egui::vec2(9.0, 16.0), egui::Sense::hover());
         let left_rect = ui.min_rect();
@@ -4416,13 +5584,16 @@ fn track_slider(
             egui::Align2::LEFT_CENTER,
             left,
             egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(70, 70, 70),
+            text_color,
         );
         let width = (ui.available_width() - 22.0).max(60.0);
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::click_and_drag());
         let (min, max) = (*range.start(), *range.end());
-        if response.dragged() || response.clicked() {
+        if response.double_clicked() {
+            *value = (min + max) * 0.5;
+            changed = true;
+        } else if response.dragged() || response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
                 *value = min + frac * (max - min);
@@ -4434,8 +5605,19 @@ fn track_slider(
         painter.rect(
             groove,
             2.0,
-            egui::Color32::from_rgb(205, 205, 205),
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(150, 150, 150)),
+            if dark {
+                egui::Color32::from_rgb(60, 66, 82)
+            } else {
+                egui::Color32::from_rgb(205, 205, 205)
+            },
+            egui::Stroke::new(
+                1.0_f32,
+                if dark {
+                    egui::Color32::from_rgb(90, 98, 120)
+                } else {
+                    egui::Color32::from_rgb(150, 150, 150)
+                },
+            ),
         );
         // Center tick.
         let center_x = rect.center().x;
@@ -4444,7 +5626,14 @@ fn track_slider(
                 egui::pos2(center_x, rect.center().y - 5.0),
                 egui::pos2(center_x, rect.center().y + 5.0),
             ],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 130, 130)),
+            egui::Stroke::new(
+                1.0_f32,
+                if dark {
+                    egui::Color32::from_rgb(130, 140, 165)
+                } else {
+                    egui::Color32::from_rgb(130, 130, 130)
+                },
+            ),
         );
         let frac = ((*value - min) / (max - min)).clamp(0.0, 1.0);
         let handle_x = rect.left() + frac * rect.width();
@@ -4453,7 +5642,13 @@ fn track_slider(
             egui::vec2(13.0, 13.0),
         );
         let handle_fill = if response.hovered() || response.dragged() {
-            egui::Color32::from_rgb(215, 228, 248)
+            if dark {
+                egui::Color32::from_rgb(130, 165, 235)
+            } else {
+                egui::Color32::from_rgb(215, 228, 248)
+            }
+        } else if dark {
+            egui::Color32::from_rgb(190, 198, 215)
         } else {
             egui::Color32::from_rgb(240, 240, 240)
         };
@@ -4461,9 +5656,16 @@ fn track_slider(
             handle.center(),
             6.5,
             handle_fill,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 110, 110)),
+            egui::Stroke::new(
+                1.0_f32,
+                if dark {
+                    egui::Color32::from_rgb(45, 50, 62)
+                } else {
+                    egui::Color32::from_rgb(110, 110, 110)
+                },
+            ),
         );
-        ui.label(egui::RichText::new(right).size(10.0));
+        ui.label(egui::RichText::new(right).size(10.0).color(text_color));
     });
     changed
 }
@@ -4496,7 +5698,7 @@ impl RuAudacityApp {
                     ui.label("Workspace");
                     if ui
                         .button("Share audio")
-                        .on_hover_text("Export audio (no cloud in ruAudacity)")
+                        .on_hover_text("Export audio (local only in OpenWave)")
                         .clicked()
                     {
                         self.open_file_dialog(FileMode::ExportMix);
@@ -4523,7 +5725,7 @@ impl RuAudacityApp {
                                 .size(14.0)
                                 .color(egui::Color32::from_rgb(140, 140, 140)),
                         )
-                        .on_hover_text("Cloud is not available in ruAudacity");
+                        .on_hover_text("Cloud is not available in OpenWave");
                         ui.add_space(14.0);
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(210.0, 34.0), egui::Sense::hover());
@@ -4669,10 +5871,21 @@ impl RuAudacityApp {
     }
 
     fn toolbar(&mut self, ctx: &egui::Context) {
+        let dark = ctx.style().visuals.dark_mode;
+        let bar_fill = if dark {
+            egui::Color32::from_rgb(32, 35, 44)
+        } else {
+            egui::Color32::from_rgb(242, 242, 242)
+        };
+        let muted_text = if dark {
+            egui::Color32::from_rgb(185, 192, 206)
+        } else {
+            egui::Color32::from_rgb(70, 70, 80)
+        };
         egui::TopBottomPanel::top("transport_toolbar")
             .frame(
                 egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(242, 242, 242))
+                    .fill(bar_fill)
                     .inner_margin(egui::Margin::symmetric(6.0, 2.0)),
             )
             .show(ctx, |ui| {
@@ -4682,21 +5895,23 @@ impl RuAudacityApp {
                         .on_hover_text("Pause (P)")
                         .clicked()
                     {
-                        self.engine.pause();
-                        self.status = if self.engine.is_paused() {
-                            "Paused.".into()
-                        } else {
-                            "Playing.".into()
-                        };
+                        if self.engine.is_playing() || self.engine.is_paused() {
+                            self.engine.pause();
+                            self.status = if self.engine.is_paused() {
+                                "Paused.".into()
+                            } else {
+                                "Playing.".into()
+                            };
+                        }
                     }
                     if transport_button(ui, "play", self.engine.is_playing())
-                        .on_hover_text("Play (Space)")
+                        .on_hover_text("Play / Stop (Space)")
                         .clicked()
                     {
                         self.play();
                     }
                     if transport_button(ui, "stop", false)
-                        .on_hover_text("Stop")
+                        .on_hover_text("Stop (Space) — returns to marker")
                         .clicked()
                     {
                         self.stop();
@@ -4706,13 +5921,16 @@ impl RuAudacityApp {
                         .clicked()
                     {
                         self.playhead_frame = 0.0;
+                        self.play_start_frame = 0;
                         self.scroll_sec = 0.0;
                     }
                     if transport_button(ui, "skip_end", false)
                         .on_hover_text("Skip to End (End)")
                         .clicked()
                     {
-                        self.playhead_frame = self.project.total_frames() as f64;
+                        let e = self.project.total_frames();
+                        self.playhead_frame = e as f64;
+                        self.play_start_frame = e;
                     }
                     if transport_button(ui, "record", self.engine.is_recording())
                         .on_hover_text("Record (R)")
@@ -4761,13 +5979,13 @@ impl RuAudacityApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if icon_button(ui, "zoom_in", false, egui::vec2(25.0, 20.0))
-                                .on_hover_text("Zoom In (Ctrl+1)")
+                                .on_hover_text(format!("Zoom In ({MOD_KEY}+1)"))
                                 .clicked()
                             {
-                                self.px_per_sec = (self.px_per_sec * 1.5).min(4000.0);
+                                self.px_per_sec = (self.px_per_sec * 1.5).min(MAX_PX_PER_SEC);
                             }
                             if icon_button(ui, "zoom_out", false, egui::vec2(25.0, 20.0))
-                                .on_hover_text("Zoom Out (Ctrl+3)")
+                                .on_hover_text(format!("Zoom Out ({MOD_KEY}+3)"))
                                 .clicked()
                             {
                                 self.px_per_sec = (self.px_per_sec / 1.5).max(2.0);
@@ -4776,7 +5994,7 @@ impl RuAudacityApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if icon_button(ui, "zoom_fit", false, egui::vec2(25.0, 20.0))
-                                .on_hover_text("Zoom Fit (Ctrl+F)")
+                                .on_hover_text(format!("Zoom Fit ({MOD_KEY}+F)"))
                                 .clicked()
                             {
                                 self.zoom_fit(ui.available_width().max(600.0));
@@ -4788,7 +6006,7 @@ impl RuAudacityApp {
                                 if let Some((a, b)) = self.selection_range() {
                                     let secs = (b - a) as f32 / self.project.sample_rate as f32;
                                     if secs > 0.0 {
-                                        self.px_per_sec = (600.0 / secs).clamp(2.0, 4000.0);
+                                        self.px_per_sec = (600.0 / secs).clamp(2.0, MAX_PX_PER_SEC);
                                         self.scroll_sec =
                                             a as f32 / self.project.sample_rate as f32;
                                     }
@@ -4803,19 +6021,19 @@ impl RuAudacityApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if icon_button(ui, "cut", false, egui::vec2(27.0, 20.0))
-                                .on_hover_text("Cut (Ctrl+X)")
+                                .on_hover_text(format!("Cut ({MOD_KEY}+X)"))
                                 .clicked()
                             {
                                 self.do_cut();
                             }
                             if icon_button(ui, "copy", false, egui::vec2(27.0, 20.0))
-                                .on_hover_text("Copy (Ctrl+C)")
+                                .on_hover_text(format!("Copy ({MOD_KEY}+C)"))
                                 .clicked()
                             {
                                 self.do_copy();
                             }
                             if icon_button(ui, "paste", false, egui::vec2(27.0, 20.0))
-                                .on_hover_text("Paste (Ctrl+V)")
+                                .on_hover_text(format!("Paste ({MOD_KEY}+V)"))
                                 .clicked()
                             {
                                 self.do_paste();
@@ -4836,13 +6054,13 @@ impl RuAudacityApp {
                                 self.do_silence_selection();
                             }
                             if icon_button(ui, "undo", false, egui::vec2(27.0, 20.0))
-                                .on_hover_text("Undo (Ctrl+Z)")
+                                .on_hover_text(format!("Undo ({MOD_KEY}+Z)"))
                                 .clicked()
                             {
                                 self.undo();
                             }
                             if icon_button(ui, "redo", false, egui::vec2(27.0, 20.0))
-                                .on_hover_text("Redo (Ctrl+Y)")
+                                .on_hover_text(format!("Redo ({MOD_KEY}+Y)"))
                                 .clicked()
                             {
                                 self.redo();
@@ -4856,13 +6074,42 @@ impl RuAudacityApp {
                         .on_hover_text("Audio device preferences")
                         .clicked()
                     {
+                        self.engine.refresh_devices();
                         self.pref_category = 0;
                         self.dialog = Some(Dialog::Panel("Preferences"));
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            egui::RichText::new("Rec Mode")
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(70, 70, 80)),
+                        )
+                        .on_hover_text(
+                            "Stereo keeps L+R separate. Mono (L)/(R) records one mic centered in both ears.",
+                        );
+                        let mut mode = self.engine.record_mode();
+                        let prev_mode = mode;
+                        egui::ComboBox::from_id_salt("toolbar_record_mode")
+                            .selected_text(mode.short_label())
+                            .width(78.0)
+                            .show_ui(ui, |ui| {
+                                for m in RecordMode::ALL {
+                                    ui.selectable_value(&mut mode, m, m.label());
+                                }
+                            });
+                        if mode != prev_mode {
+                            self.engine.set_record_mode(mode);
+                            let dir = config_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            let _ = std::fs::write(dir.join("record_mode"), mode.as_key());
+                            self.status = format!("Recording mode: {}", mode.label());
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         if wide_icon_button(ui, "share", "Share Audio", egui::vec2(112.0, 20.0))
-                            .on_hover_text("Export audio (no cloud in ruAudacity)")
+                            .on_hover_text("Export audio (local only in OpenWave)")
                             .clicked()
                         {
                             self.open_file_dialog(FileMode::ExportMix);
@@ -4875,19 +6122,74 @@ impl RuAudacityApp {
                             self.dialog = Some(Dialog::Panel("Plugins"));
                         }
                     });
-                    // Meters pinned to the top-right, scale -54..0.
-                    let meter_width = 238.0;
-                    let used = 24.0 + meter_width;
-                    let gap = (ui.available_width() - used).max(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            egui::RichText::new("Quick Fix")
+                                .size(10.0)
+                                .color(muted_text),
+                        );
+                        egui::ComboBox::from_id_salt("toolbar_quick_fix")
+                            .selected_text("Quick Fix...")
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                for preset in QuickFixPreset::ALL {
+                                    if ui
+                                        .selectable_label(false, preset.label())
+                                        .on_hover_text(preset.description())
+                                        .clicked()
+                                    {
+                                        self.run_quick_fix(preset);
+                                    }
+                                }
+                            });
+                    });
+                    // Meters pinned to the top-right, scale -54..0, with live
+                    // pre-recording input monitor toggle.
+                    let avail = ui.available_width();
+                    let meter_width = (avail - 74.0).clamp(100.0, 238.0);
+                    let gap = (avail - (70.0 + meter_width)).max(4.0);
                     ui.add_space(gap);
+                    let mon_active = self.engine.is_monitoring();
+                    let mon_btn = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Mon").size(10.5).color(if mon_active {
+                                    egui::Color32::WHITE
+                                } else {
+                                    muted_text
+                                }),
+                            )
+                            .fill(if mon_active {
+                                egui::Color32::from_rgb(200, 60, 55)
+                            } else if dark {
+                                egui::Color32::from_rgb(46, 50, 62)
+                            } else {
+                                egui::Color32::from_rgb(225, 228, 234)
+                            })
+                            .min_size(egui::vec2(38.0, 32.0)),
+                        )
+                        .on_hover_text("Toggle live input level monitor before recording");
+                    if mon_btn.clicked() {
+                        if mon_active {
+                            self.engine.stop_monitoring();
+                            self.status = "Input monitoring stopped".to_string();
+                        } else {
+                            match self.engine.start_monitoring() {
+                                Ok(()) => {
+                                    self.status = format!(
+                                        "Monitoring input: {} (click Mon again to stop)",
+                                        self.engine.input_name
+                                    );
+                                }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                    }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
                         meter_scale(ui, meter_width);
-                        let (level_l, level_r) = if self.engine.is_recording() {
-                            (self.meter_l, self.meter_l)
-                        } else {
-                            (self.meter_l, self.meter_r)
-                        };
+                        let (level_l, level_r) = (self.meter_l, self.meter_r);
                         meter_bar(ui, "L", level_l, meter_width, "speaker");
                         meter_bar(ui, "R", level_r, meter_width, "mic");
                     });
@@ -4896,10 +6198,16 @@ impl RuAudacityApp {
     }
 
     fn bottom_bar(&mut self, ctx: &egui::Context) {
+        let dark = ctx.style().visuals.dark_mode;
+        let bar_fill = if dark {
+            egui::Color32::from_rgb(32, 35, 44)
+        } else {
+            egui::Color32::from_rgb(242, 242, 242)
+        };
         egui::TopBottomPanel::bottom("selection_toolbar")
             .frame(
                 egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(242, 242, 242))
+                    .fill(bar_fill)
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0)),
             )
             .show(ctx, |ui| {
@@ -5070,10 +6378,15 @@ impl RuAudacityApp {
                 });
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
+                    let status_color = if ctx.style().visuals.dark_mode {
+                        egui::Color32::from_rgb(198, 204, 218)
+                    } else {
+                        egui::Color32::from_rgb(60, 60, 60)
+                    };
                     ui.label(
                         egui::RichText::new(&self.status)
                             .size(11.0)
-                            .color(egui::Color32::from_rgb(60, 60, 60)),
+                            .color(status_color),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -5082,7 +6395,7 @@ impl RuAudacityApp {
                                 self.project.sample_rate
                             ))
                             .size(11.0)
-                            .color(egui::Color32::from_rgb(60, 60, 60)),
+                            .color(status_color),
                         );
                     });
                 });
@@ -5241,11 +6554,16 @@ impl RuAudacityApp {
             });
             for (j, value) in slot.params.iter().enumerate() {
                 let mut edited = *value;
-                let span = (value.abs() * 2.0).max(2.0);
+                let range = if slot.name == "AI Noise Reduction (RNNoise)" {
+                    0.0..=1.0
+                } else {
+                    let span = (value.abs() * 2.0).max(2.0);
+                    -span..=span
+                };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add_space(24.0);
-                    if mini_slider(ui, &mut edited, -span..=span, 118.0) {
+                    if mini_slider(ui, &mut edited, range, 118.0) {
                         param_edit = Some((i, j, edited));
                     }
                     ui.label(
@@ -5306,12 +6624,17 @@ impl RuAudacityApp {
     /// then the Master Effects section that applies to all tracks.
     fn realtime_sidebar(&mut self, ctx: &egui::Context) {
         let mut close = false;
+        let dark = ctx.style().visuals.dark_mode;
         egui::SidePanel::left("realtime_effects_sidebar")
             .default_width(236.0)
             .width_range(210.0..=330.0)
             .frame(
                 egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(246, 246, 246))
+                    .fill(if dark {
+                        egui::Color32::from_rgb(34, 37, 46)
+                    } else {
+                        egui::Color32::from_rgb(246, 246, 246)
+                    })
                     .inner_margin(egui::Margin::same(8.0)),
             )
             .show(ctx, |ui| {
@@ -5338,7 +6661,11 @@ impl RuAudacityApp {
                         egui::RichText::new("Realtime Effects")
                             .size(13.0)
                             .strong()
-                            .color(egui::Color32::from_rgb(35, 35, 35)),
+                            .color(if dark {
+                                egui::Color32::from_rgb(228, 232, 240)
+                            } else {
+                                egui::Color32::from_rgb(35, 35, 35)
+                            }),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if plain_icon_button(ui, "x", egui::vec2(18.0, 18.0))
@@ -5424,16 +6751,16 @@ impl RuAudacityApp {
 }
 
 impl RuAudacityApp {
-    fn channel_peaks(&mut self, track: &Track) -> Rc<Vec<Vec<PeakBucket>>> {
-        let version = *self.track_versions.get(&track.id).unwrap_or(&0);
-        if let Some((cached_version, peaks)) = self.peak_cache.get(&track.id) {
+    fn ensure_peaks(&mut self, track_id: u64) -> Rc<Vec<Vec<PeakBucket>>> {
+        let version = *self.track_versions.get(&track_id).unwrap_or(&0);
+        if let Some((cached_version, peaks)) = self.peak_cache.get(&track_id) {
             if *cached_version == version {
-                // Rc clone: sharing the cached peaks, not copying them.
-                // This runs per track per frame; a deep clone here was a
-                // measurable per-frame allocation on long tracks.
                 return Rc::clone(peaks);
             }
         }
+        let Some(track) = self.project.tracks.iter().find(|t| t.id == track_id) else {
+            return Rc::new(Vec::new());
+        };
         let peaks = Rc::new(
             track
                 .channels
@@ -5442,15 +6769,111 @@ impl RuAudacityApp {
                 .collect::<Vec<Vec<PeakBucket>>>(),
         );
         self.peak_cache
-            .insert(track.id, (version, Rc::clone(&peaks)));
+            .insert(track_id, (version, Rc::clone(&peaks)));
         peaks
     }
 
+    fn ensure_spectrogram_tex(
+        &mut self,
+        ctx: &egui::Context,
+        track_id: u64,
+    ) -> Option<(egui::TextureId, usize, u32)> {
+        let version = *self.track_versions.get(&track_id).unwrap_or(&0);
+        let needs_spec = self
+            .spectrogram_cache
+            .get(&track_id)
+            .map(|(v, _)| *v != version)
+            .unwrap_or(true);
+        if needs_spec {
+            let track = self.project.tracks.iter().find(|t| t.id == track_id)?;
+            let mono: Vec<f32> = if track.channels.is_empty() {
+                Vec::new()
+            } else {
+                let n = track.frames();
+                let inv = 1.0 / track.channels.len() as f32;
+                (0..n)
+                    .map(|i| track.channels.iter().map(|ch| ch[i]).sum::<f32>() * inv)
+                    .collect()
+            };
+            let spec = spectral::spectrogram(&mono, track.sample_rate, 2048, 512);
+            self.spectrogram_cache.insert(track_id, (version, spec));
+            self.spectrogram_tex_cache.remove(&track_id);
+        }
+        let (_, spec) = self.spectrogram_cache.get(&track_id)?;
+        let frames = spec.frames();
+        let hop = spec.hop;
+        let sample_rate = spec.sample_rate;
+        let needs_tex = self
+            .spectrogram_tex_cache
+            .get(&track_id)
+            .map(|(v, _)| *v != version)
+            .unwrap_or(true);
+        if needs_tex && frames > 0 && spec.bins() > 1 {
+            let rows = 96usize;
+            let tex_w = frames.min(4096);
+            let nyquist_hz = sample_rate as f32 / 2.0;
+            let log_min = 20.0f32.ln();
+            let log_span = nyquist_hz.ln() - log_min;
+            let bins_max = (spec.bins() - 1) as f32;
+            let mut pixels = vec![egui::Color32::BLACK; tex_w * rows];
+            for col in 0..tex_w {
+                let f = col * frames / tex_w;
+                let mags = &spec.magnitudes_db[f];
+                for row in 0..rows {
+                    let frac = (rows - 1 - row) as f32 / rows as f32;
+                    let freq = (log_min + frac * log_span).exp();
+                    let bin = ((freq / nyquist_hz) * bins_max) as usize;
+                    let db = mags.get(bin).copied().unwrap_or(-120.0);
+                    let t = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
+                    pixels[row * tex_w + col] = egui::Color32::from_rgb(
+                        (t * 255.0) as u8,
+                        (t * t * 220.0) as u8,
+                        ((1.0 - t) * 180.0) as u8,
+                    );
+                }
+            }
+            let image = egui::ColorImage {
+                size: [tex_w, rows],
+                pixels,
+            };
+            let tex = ctx.load_texture(
+                format!("spectrogram-{track_id}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            self.spectrogram_tex_cache.insert(track_id, (version, tex));
+        }
+        self.spectrogram_tex_cache
+            .get(&track_id)
+            .map(|(_, tex)| (tex.id(), frames * hop, sample_rate))
+    }
+
     fn timeline(&mut self, ctx: &egui::Context) {
+        let dark = ctx.style().visuals.dark_mode;
+        let bg_fill = if dark {
+            egui::Color32::from_rgb(20, 22, 28)
+        } else {
+            egui::Color32::from_rgb(49, 51, 67)
+        };
+        let ruler_fill = if dark {
+            egui::Color32::from_rgb(38, 41, 52)
+        } else {
+            egui::Color32::from_rgb(238, 238, 238)
+        };
+        let ruler_tick = if dark {
+            egui::Color32::from_rgb(130, 138, 154)
+        } else {
+            egui::Color32::from_rgb(120, 120, 120)
+        };
+        let ruler_text = if dark {
+            egui::Color32::from_rgb(208, 214, 226)
+        } else {
+            egui::Color32::from_rgb(60, 60, 60)
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::default()
-                    .fill(egui::Color32::from_rgb(49, 51, 67))
+                    .fill(bg_fill)
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ctx, |ui| {
@@ -5458,11 +6881,60 @@ impl RuAudacityApp {
                 let header_width = 155.0;
                 let total_width = ui.available_width();
                 let wave_width = (total_width - header_width).max(200.0);
-                let duration = self.project.duration_sec().max(10.0);
+                let sr = self.project.sample_rate as f64;
+                // Native trackpad horizontal scroll & pinch / Cmd+scroll zoom
+                // anchored at the cursor position.
+                let panel_rect = ui.max_rect();
+                let (scroll_delta, zoom_delta, cmd, shift, hover_pos) = ctx.input(|i| {
+                    (
+                        i.smooth_scroll_delta,
+                        i.zoom_delta(),
+                        i.modifiers.command,
+                        i.modifiers.shift,
+                        i.pointer.hover_pos(),
+                    )
+                });
+                let over_wave = hover_pos
+                    .is_some_and(|p| panel_rect.contains(p) && p.x > panel_rect.left() + header_width);
+                if over_wave {
+                    let cursor_x = hover_pos
+                        .map(|p| (p.x - (panel_rect.left() + header_width)).max(0.0))
+                        .unwrap_or(wave_width * 0.5);
+                    let zoom_factor = if (zoom_delta - 1.0).abs() > 0.001 {
+                        Some(zoom_delta)
+                    } else if cmd && scroll_delta.y.abs() > 0.1 {
+                        Some((scroll_delta.y * 0.005).exp().clamp(0.5, 2.0))
+                    } else {
+                        None
+                    };
+                    if let Some(factor) = zoom_factor {
+                        let anchor_sec = self.scroll_sec + cursor_x / self.px_per_sec;
+                        let new_pps = (self.px_per_sec * factor).clamp(2.0, MAX_PX_PER_SEC);
+                        self.px_per_sec = new_pps;
+                        self.scroll_sec = (anchor_sec - cursor_x / new_pps).max(0.0);
+                    } else if scroll_delta.x.abs() > 0.1 {
+                        self.scroll_sec =
+                            (self.scroll_sec - scroll_delta.x / self.px_per_sec).max(0.0);
+                    } else if shift && scroll_delta.y.abs() > 0.1 {
+                        self.scroll_sec =
+                            (self.scroll_sec - scroll_delta.y / self.px_per_sec).max(0.0);
+                    }
+                }
+                let rec_end_sec = if self.engine.is_recording() {
+                    self.playhead_frame / sr + 2.0
+                } else {
+                    0.0
+                };
+                let duration = self.project.duration_sec().max(rec_end_sec).max(10.0);
                 let visible_sec = wave_width / self.px_per_sec;
                 let max_scroll = (duration as f32 - visible_sec).max(0.0);
+                if self.engine.is_recording() {
+                    let ph_sec = (self.playhead_frame / sr) as f32;
+                    if ph_sec > self.scroll_sec + visible_sec * 0.92 {
+                        self.scroll_sec = (ph_sec - visible_sec * 0.75).max(0.0);
+                    }
+                }
                 self.scroll_sec = self.scroll_sec.clamp(0.0, max_scroll.max(0.0) + 5.0);
-                let sr = self.project.sample_rate as f64;
                 let px_per_frame = self.px_per_sec as f64 / sr;
                 let scroll_frame = self.scroll_sec as f64 * sr;
 
@@ -5470,8 +6942,7 @@ impl RuAudacityApp {
                 ui.horizontal(|ui| {
                     let (hdr, _) = ui
                         .allocate_exact_size(egui::vec2(header_width, 24.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(hdr, 0.0, egui::Color32::from_rgb(238, 238, 238));
+                    ui.painter().rect_filled(hdr, 0.0, ruler_fill);
                     // Ruler settings gear at the left, as in the reference.
                     draw_icon(
                         ui.painter(),
@@ -5480,15 +6951,25 @@ impl RuAudacityApp {
                             egui::vec2(15.0, 15.0),
                         ),
                         "gear",
-                        egui::Color32::from_rgb(90, 90, 90),
+                        ruler_text,
                     );
                     let (rect, response) = ui.allocate_exact_size(
                         egui::vec2(wave_width, 24.0),
                         egui::Sense::click_and_drag(),
                     );
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(238, 238, 238));
-                    let step_sec = if self.px_per_sec > 600.0 {
+                    painter.rect_filled(rect, 0.0, ruler_fill);
+                    let step_sec = if self.px_per_sec > 30_000.0 {
+                        0.001
+                    } else if self.px_per_sec > 12_000.0 {
+                        0.005
+                    } else if self.px_per_sec > 5_000.0 {
+                        0.01
+                    } else if self.px_per_sec > 2_000.0 {
+                        0.02
+                    } else if self.px_per_sec > 1_000.0 {
+                        0.05
+                    } else if self.px_per_sec > 600.0 {
                         0.1
                     } else if self.px_per_sec > 260.0 {
                         0.5
@@ -5512,18 +6993,22 @@ impl RuAudacityApp {
                                     egui::pos2(x, rect.bottom() - 7.0),
                                     egui::pos2(x, rect.bottom()),
                                 ],
-                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 120)),
+                                egui::Stroke::new(1.0_f32, ruler_tick),
                             );
                             painter.text(
                                 egui::pos2(x + 3.0, rect.top() + 3.0),
                                 egui::Align2::LEFT_TOP,
                                 if step_sec >= 1.0 {
                                     format!("{t:.0}")
-                                } else {
+                                } else if step_sec >= 0.1 {
                                     format!("{t:.1}")
+                                } else if step_sec >= 0.01 {
+                                    format!("{t:.2}")
+                                } else {
+                                    format!("{t:.3}")
                                 },
                                 egui::FontId::proportional(10.0),
-                                egui::Color32::from_rgb(60, 60, 60),
+                                ruler_text,
                             );
                         }
                         t += step_sec;
@@ -5564,7 +7049,31 @@ impl RuAudacityApp {
                     if response.clicked() || response.dragged() {
                         if let Some(pos) = response.interact_pointer_pos() {
                             let frame = scroll_frame + (pos.x - rect.left()) as f64 / px_per_frame;
-                            self.playhead_frame = self.snap_frame(frame.max(0.0) as usize) as f64;
+                            let f = self.snap_frame(frame.max(0.0) as usize);
+                            self.playhead_frame = f as f64;
+                            self.play_start_frame = f;
+                        }
+                    }
+                    // Selection range highlight on the time ruler (Audacity style).
+                    if let Some((sel_start, sel_end)) = self.selection_range() {
+                        if sel_end > sel_start {
+                            let sx1 = (rect.left() + ((sel_start as f64 - scroll_frame) * px_per_frame) as f32)
+                                .clamp(rect.left(), rect.right());
+                            let sx2 = (rect.left() + ((sel_end as f64 - scroll_frame) * px_per_frame) as f32)
+                                .clamp(rect.left(), rect.right());
+                            if sx2 > sx1 {
+                                painter.rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(sx1, rect.top()),
+                                        egui::pos2(sx2, rect.bottom()),
+                                    ),
+                                    0.0,
+                                    egui::Color32::from_rgba_unmultiplied(65, 140, 245, 120),
+                                );
+                                let edge = egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(100, 185, 255));
+                                painter.line_segment([egui::pos2(sx1, rect.top()), egui::pos2(sx1, rect.bottom())], edge);
+                                painter.line_segment([egui::pos2(sx2, rect.top()), egui::pos2(sx2, rect.bottom())], edge);
+                            }
                         }
                     }
                     // Green playhead triangle on the ruler, Audacity style.
@@ -5683,7 +7192,9 @@ impl RuAudacityApp {
                             }
                         }
                         if let Some(t) = jump_to {
-                            self.playhead_frame = t * sr;
+                            let f = (t * sr).max(0.0);
+                            self.playhead_frame = f;
+                            self.play_start_frame = f as usize;
                             self.scroll_sec = (t as f32 - 1.0).max(0.0);
                         }
                     });
@@ -5700,6 +7211,15 @@ impl RuAudacityApp {
                             self.track_row(
                                 ui,
                                 track_id,
+                                header_width,
+                                wave_width,
+                                scroll_frame,
+                                px_per_frame,
+                            );
+                        }
+                        if self.engine.is_recording() {
+                            self.recording_track_row(
+                                ui,
                                 header_width,
                                 wave_width,
                                 scroll_frame,
@@ -5730,10 +7250,50 @@ impl RuAudacityApp {
         scroll_frame: f64,
         px_per_frame: f64,
     ) {
-        let Some(track) = self.project.track(track_id).cloned() else {
-            return;
+        // Extract only lightweight metadata — never clone raw audio samples
+        // (track.channels) per frame!
+        let (
+            name,
+            channels,
+            sample_rate,
+            frames,
+            offset_frames,
+            kind,
+            mute,
+            solo,
+            gain_db,
+            pan_val,
+            spectrogram,
+            multi_view,
+            realtime_active,
+            clips,
+            notes,
+            gain_envelope,
+            pan_envelope,
+        ) = {
+            let Some(t) = self.project.track(track_id) else {
+                return;
+            };
+            (
+                t.name.clone(),
+                t.channel_count().max(1),
+                t.sample_rate,
+                t.frames(),
+                t.offset_frames,
+                t.kind,
+                t.mute,
+                t.solo,
+                t.gain_db,
+                t.pan,
+                t.spectrogram,
+                t.multi_view,
+                t.realtime_enabled && t.realtime.iter().any(|slot| !slot.bypass),
+                t.clips.clone(),
+                t.notes.clone(),
+                t.gain_envelope.clone(),
+                t.pan_envelope.clone(),
+            )
         };
-        let channels = track.channel_count().max(1);
         let collapsed = self.collapsed_tracks.contains(&track_id);
         let row_height = if collapsed {
             44.0
@@ -5750,16 +7310,28 @@ impl RuAudacityApp {
             if header_response.clicked() {
                 self.selected_track = Some(track_id);
             }
-            let header_fill = if selected {
+            let dark = ui.visuals().dark_mode;
+            let header_fill = if dark {
+                if selected {
+                    egui::Color32::from_rgb(52, 62, 82)
+                } else {
+                    egui::Color32::from_rgb(42, 46, 58)
+                }
+            } else if selected {
                 egui::Color32::from_rgb(207, 220, 238)
             } else {
                 egui::Color32::from_rgb(219, 228, 240)
+            };
+            let header_border = if dark {
+                egui::Color32::from_rgb(72, 78, 96)
+            } else {
+                egui::Color32::from_rgb(170, 170, 170)
             };
             ui.painter().rect(
                 header_rect,
                 0.0,
                 header_fill,
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 170, 170)),
+                egui::Stroke::new(1.0_f32, header_border),
             );
             let mut header_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -5785,9 +7357,13 @@ impl RuAudacityApp {
                 truncated_label(
                     ui,
                     name_width,
-                    &track.name,
+                    &name,
                     11.5,
-                    egui::Color32::from_rgb(35, 35, 45),
+                    if dark {
+                        egui::Color32::from_rgb(230, 234, 244)
+                    } else {
+                        egui::Color32::from_rgb(35, 35, 45)
+                    },
                 );
                 if plain_icon_button(
                     ui,
@@ -5806,7 +7382,7 @@ impl RuAudacityApp {
                 ui.menu_button("...", |ui| {
                     ui.set_min_width(190.0);
                     if ui
-                        .selectable_label(!track.spectrogram && !track.multi_view, "Waveform View")
+                        .selectable_label(!spectrogram && !multi_view, "Waveform View")
                         .clicked()
                     {
                         if let Some(t) = self.project.track_mut(track_id) {
@@ -5817,7 +7393,7 @@ impl RuAudacityApp {
                         ui.close_menu();
                     }
                     if ui
-                        .selectable_label(track.spectrogram && !track.multi_view, "Spectrogram View")
+                        .selectable_label(spectrogram && !multi_view, "Spectrogram View")
                         .clicked()
                     {
                         if let Some(t) = self.project.track_mut(track_id) {
@@ -5827,12 +7403,102 @@ impl RuAudacityApp {
                         self.dirty = true;
                         ui.close_menu();
                     }
-                    if ui.selectable_label(track.multi_view, "Multi-view").clicked() {
+                    if ui.selectable_label(multi_view, "Multi-view").clicked() {
                         if let Some(t) = self.project.track_mut(track_id) {
                             t.multi_view = true;
                             t.spectrogram = false;
                         }
                         self.dirty = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if channels > 1 {
+                        if ui
+                            .button("Mix Stereo to Mono (Both Ears)")
+                            .on_hover_text("Averages L+R into 1 centered mono channel heard in both ears")
+                            .clicked()
+                        {
+                            self.snapshot();
+                            if let Some(t) = self.project.track_mut(track_id) {
+                                apply_effect(t, (0, 0), Effect::StereoToMono);
+                            }
+                            self.bump(track_id);
+                            self.status = "Mixed stereo track to centered mono (both ears)".to_string();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("Left Channel to Mono (Both Ears)")
+                            .on_hover_text("Keeps only Left (Ch 1) and centers it so you hear it in both ears")
+                            .clicked()
+                        {
+                            self.snapshot();
+                            if let Some(t) = self.project.track_mut(track_id) {
+                                if let Some(left) = t.channels.first().cloned() {
+                                    t.channels = vec![left];
+                                }
+                            }
+                            self.bump(track_id);
+                            self.status = "Kept Left channel as centered mono (both ears)".to_string();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("Right Channel to Mono (Both Ears)")
+                            .on_hover_text("Keeps only Right (Ch 2) and centers it so you hear it in both ears")
+                            .clicked()
+                        {
+                            self.snapshot();
+                            if let Some(t) = self.project.track_mut(track_id) {
+                                if let Some(right) = t.channels.get(1).cloned() {
+                                    t.channels = vec![right];
+                                }
+                            }
+                            self.bump(track_id);
+                            self.status = "Kept Right channel as centered mono (both ears)".to_string();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("Split Stereo to 2 Mono Tracks")
+                            .on_hover_text("Separates L and R into two independent centered mono tracks")
+                            .clicked()
+                        {
+                            self.snapshot();
+                            if let Some(orig) = self.project.track(track_id).cloned() {
+                                let right_ch = orig.channels.get(1).cloned();
+                                if let Some(t) = self.project.track_mut(track_id) {
+                                    if let Some(left) = t.channels.first().cloned() {
+                                        t.channels = vec![left];
+                                        t.name = format!("{} (L)", orig.name);
+                                        t.pan = 0.0;
+                                    }
+                                }
+                                if let Some(right) = right_ch {
+                                    let mut rt = Track::new(
+                                        0,
+                                        format!("{} (R)", orig.name),
+                                        vec![right],
+                                        orig.sample_rate,
+                                    );
+                                    rt.offset_frames = orig.offset_frames;
+                                    rt.gain_db = orig.gain_db;
+                                    self.project.add_track(rt);
+                                }
+                            }
+                            self.bump(track_id);
+                            self.dirty = true;
+                            self.status = "Split stereo track into 2 centered mono tracks".to_string();
+                            ui.close_menu();
+                        }
+                    } else if ui
+                        .button("Mono to Stereo (Duplicate L+R)")
+                        .on_hover_text("Duplicates this mono channel into Left and Right")
+                        .clicked()
+                    {
+                        self.snapshot();
+                        if let Some(t) = self.project.track_mut(track_id) {
+                            apply_effect(t, (0, 0), Effect::MonoToStereo);
+                        }
+                        self.bump(track_id);
+                        self.status = "Duplicated mono track to stereo (L+R)".to_string();
                         ui.close_menu();
                     }
                     ui.separator();
@@ -5867,24 +7533,30 @@ impl RuAudacityApp {
                 if track_toggle(
                     ui,
                     "Mute",
-                    track.mute,
+                    mute,
                     egui::Color32::from_rgb(250, 205, 90),
                     half,
                 ) {
+                    self.snapshot_named("Toggle Mute");
                     if let Some(t) = self.project.track_mut(track_id) {
                         t.mute = !t.mute;
+                        self.engine
+                            .update_track_mix(t.id, t.gain_db, t.pan, t.mute, t.solo);
                     }
                     self.dirty = true;
                 }
                 if track_toggle(
                     ui,
                     "Solo",
-                    track.solo,
+                    solo,
                     egui::Color32::from_rgb(150, 220, 150),
                     half,
                 ) {
+                    self.snapshot_named("Toggle Solo");
                     if let Some(t) = self.project.track_mut(track_id) {
                         t.solo = !t.solo;
+                        self.engine
+                            .update_track_mix(t.id, t.gain_db, t.pan, t.mute, t.solo);
                     }
                     self.dirty = true;
                 }
@@ -5897,7 +7569,15 @@ impl RuAudacityApp {
                     egui::Sense::click(),
                 );
                 let painter = header_ui.painter();
-                let fill = if response.is_pointer_button_down_on() {
+                let fill = if dark {
+                    if response.is_pointer_button_down_on() {
+                        egui::Color32::from_rgb(66, 76, 98)
+                    } else if response.hovered() {
+                        egui::Color32::from_rgb(60, 68, 86)
+                    } else {
+                        egui::Color32::from_rgb(52, 56, 68)
+                    }
+                } else if response.is_pointer_button_down_on() {
                     egui::Color32::from_rgb(205, 218, 238)
                 } else if response.hovered() {
                     egui::Color32::from_rgb(238, 243, 252)
@@ -5908,18 +7588,27 @@ impl RuAudacityApp {
                     rect,
                     3.0,
                     fill,
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(140, 140, 140)),
+                    egui::Stroke::new(
+                        1.0_f32,
+                        if dark {
+                            egui::Color32::from_rgb(78, 84, 100)
+                        } else {
+                            egui::Color32::from_rgb(140, 140, 140)
+                        },
+                    ),
                 );
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "Effects",
                     egui::FontId::proportional(11.5),
-                    egui::Color32::from_rgb(35, 35, 35),
+                    if dark {
+                        egui::Color32::from_rgb(225, 230, 240)
+                    } else {
+                        egui::Color32::from_rgb(35, 35, 35)
+                    },
                 );
-                if track.realtime_enabled
-                    && track.realtime.iter().any(|slot| !slot.bypass)
-                {
+                if realtime_active {
                     painter.circle_filled(
                         egui::pos2(rect.right() - 10.0, rect.center().y),
                         3.0,
@@ -5934,19 +7623,48 @@ impl RuAudacityApp {
                     self.show_fx_sidebar = true;
                 }
             }
-            let mut gain = track.gain_db;
+            let mut gain = gain_db;
             if track_slider(&mut header_ui, &mut gain, -36.0..=36.0, "-", "+") {
+                if self.slider_undo_armed != Some((track_id, "gain")) {
+                    self.snapshot_named("Track Gain");
+                    self.slider_undo_armed = Some((track_id, "gain"));
+                }
                 if let Some(t) = self.project.track_mut(track_id) {
                     t.gain_db = gain;
+                    self.engine
+                        .update_track_mix(t.id, t.gain_db, t.pan, t.mute, t.solo);
                 }
                 self.dirty = true;
+                self.status = format!("{name}: gain {gain:+.1} dB (double-click to reset)");
+            } else if !ui.input(|i| i.pointer.any_down())
+                && self.slider_undo_armed == Some((track_id, "gain"))
+            {
+                self.slider_undo_armed = None;
             }
-            let mut pan = track.pan;
+            let mut pan = pan_val;
             if track_slider(&mut header_ui, &mut pan, -1.0..=1.0, "L", "R") {
+                if self.slider_undo_armed != Some((track_id, "pan")) {
+                    self.snapshot_named("Track Pan");
+                    self.slider_undo_armed = Some((track_id, "pan"));
+                }
                 if let Some(t) = self.project.track_mut(track_id) {
                     t.pan = pan;
+                    self.engine
+                        .update_track_mix(t.id, t.gain_db, t.pan, t.mute, t.solo);
                 }
                 self.dirty = true;
+                let pan_label = if pan.abs() < 0.02 {
+                    "Center".to_string()
+                } else if pan < 0.0 {
+                    format!("{:.0}% L", -pan * 100.0)
+                } else {
+                    format!("{:.0}% R", pan * 100.0)
+                };
+                self.status = format!("{name}: pan {pan_label} (double-click to reset)");
+            } else if !ui.input(|i| i.pointer.any_down())
+                && self.slider_undo_armed == Some((track_id, "pan"))
+            {
+                self.slider_undo_armed = None;
             }
             }
 
@@ -5956,33 +7674,52 @@ impl RuAudacityApp {
                 egui::Sense::click_and_drag(),
             );
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(235, 242, 254));
+            let wave_bg = if dark {
+                egui::Color32::from_rgb(28, 32, 44)
+            } else {
+                egui::Color32::from_rgb(235, 242, 254)
+            };
+            let wave_border = if selected {
+                if dark {
+                    egui::Color32::from_rgb(110, 175, 255)
+                } else {
+                    egui::Color32::BLACK
+                }
+            } else if dark {
+                egui::Color32::from_rgb(56, 62, 78)
+            } else {
+                egui::Color32::from_rgb(150, 150, 180)
+            };
+            let title_ink = if dark {
+                egui::Color32::from_rgb(218, 224, 238)
+            } else {
+                egui::Color32::from_rgb(40, 40, 60)
+            };
+            painter.rect_filled(rect, 0.0, wave_bg);
             painter.rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(
-                    if selected { 1.5_f32 } else { 1.0_f32 },
-                    if selected {
-                        egui::Color32::BLACK
-                    } else {
-                        egui::Color32::from_rgb(150, 150, 180)
-                    },
-                ),
+                egui::Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, wave_border),
             );
             // Clip title inside the clip, top-left, with ... at top-right.
+            let title_display = if gain_db.abs() >= 0.1 {
+                format!("{name}  ({gain_db:+.1} dB)")
+            } else {
+                name.clone()
+            };
             painter.text(
                 egui::pos2(rect.left() + 34.0, rect.top() + 3.0),
                 egui::Align2::LEFT_TOP,
-                &track.name,
+                &title_display,
                 egui::FontId::proportional(11.0),
-                egui::Color32::from_rgb(40, 40, 60),
+                title_ink,
             );
             painter.text(
                 egui::pos2(rect.right() - 8.0, rect.top() + 3.0),
                 egui::Align2::RIGHT_TOP,
                 "...",
                 egui::FontId::proportional(13.0),
-                egui::Color32::from_rgb(40, 40, 60),
+                title_ink,
             );
             let frame_at_x =
                 |x: f32| -> f64 { scroll_frame + (x - rect.left()) as f64 / px_per_frame };
@@ -5990,27 +7727,11 @@ impl RuAudacityApp {
                 rect.left() + ((frame - scroll_frame) * px_per_frame) as f32
             };
 
-            // Selection highlight.
-            if let Some((sel_start, sel_end)) = self.selection_range() {
-                let x1 = x_at_frame(sel_start as f64).clamp(rect.left(), rect.right());
-                let x2 = x_at_frame(sel_end as f64).clamp(rect.left(), rect.right());
-                if x2 > x1 {
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(x1, rect.top()),
-                            egui::pos2(x2, rect.bottom()),
-                        ),
-                        0.0,
-                        egui::Color32::from_rgba_unmultiplied(140, 175, 230, 90),
-                    );
-                }
-            }
-
-            if track.kind == TrackKind::Note {
+            if kind == TrackKind::Note {
                 // Piano roll: pitch 24..96 mapped bottom to top.
-                for note in &track.notes {
-                    let x1 = x_at_frame(track.offset_frames as f64 + note.start_sec * track.sample_rate as f64);
-                    let x2 = x_at_frame(track.offset_frames as f64 + (note.start_sec + note.dur_sec) * track.sample_rate as f64);
+                for note in &notes {
+                    let x1 = x_at_frame(offset_frames as f64 + note.start_sec * sample_rate as f64);
+                    let x2 = x_at_frame(offset_frames as f64 + (note.start_sec + note.dur_sec) * sample_rate as f64);
                     let frac = ((note.pitch as f32 - 24.0) / 72.0).clamp(0.0, 1.0);
                     let y = rect.bottom() - frac * rect.height();
                     if x2 > rect.left() && x1 < rect.right() {
@@ -6022,9 +7743,9 @@ impl RuAudacityApp {
                     }
                 }
                 painter.text(egui::pos2(rect.left() + 6.0, rect.top() + 6.0), egui::Align2::LEFT_TOP,
-                    format!("Note track: {} notes", track.notes.len()), egui::FontId::proportional(11.0),
+                    format!("Note track: {} notes", notes.len()), egui::FontId::proportional(11.0),
                     egui::Color32::from_rgb(60, 90, 60));
-            } else if track.kind == TrackKind::Time {
+            } else if kind == TrackKind::Time {
                 painter.text(egui::pos2(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER,
                     format!("Time track: {} tempo points. Edit in Tracks > Tempo Map.", self.project.tempo_points.len()),
                     egui::FontId::proportional(12.0), egui::Color32::from_rgb(140, 80, 30));
@@ -6038,10 +7759,10 @@ impl RuAudacityApp {
                             egui::Color32::from_rgb(140, 80, 30));
                     }
                 }
-            } else if track.spectrogram || track.multi_view {
+            } else if spectrogram || multi_view {
                 // Multi-view: spectrogram in the bottom half, waveform
                 // lanes (drawn below) in the top half.
-                let spec_rect = if track.multi_view {
+                let spec_rect = if multi_view {
                     egui::Rect::from_min_max(
                         egui::pos2(rect.left(), rect.center().y),
                         rect.right_bottom(),
@@ -6049,40 +7770,24 @@ impl RuAudacityApp {
                 } else {
                     rect
                 };
-                let version = *self.track_versions.get(&track_id).unwrap_or(&0);
-                let needs = self.spectrogram_cache.get(&track_id).map(|(v, _)| *v != version).unwrap_or(true);
-                if needs {
-                    let mono: Vec<f32> = if track.channels.is_empty() { Vec::new() } else {
-                        (0..track.frames()).map(|i| track.channels.iter().map(|ch| ch[i]).sum::<f32>() / track.channels.len() as f32).collect()
-                    };
-                    let spec = spectral::spectrogram(&mono, track.sample_rate, 2048, 512);
-                    self.spectrogram_cache.insert(track_id, (version, spec));
-                }
-                if let Some((_, spec)) = self.spectrogram_cache.get(&track_id) {
-                    let nyquist_hz = track.sample_rate as f32 / 2.0;
-                    let rows = 48usize;
-                    let mut x = spec_rect.left();
-                    while x < spec_rect.right() {
-                        let frame = ((frame_at_x(x) - track.offset_frames as f64) / spec.hop as f64).floor();
-                        if frame >= 0.0 && (frame as usize) < spec.frames() {
-                            let mags = &spec.magnitudes_db[frame as usize];
-                            for row in 0..rows {
-                                let frac = row as f32 / rows as f32;
-                                let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
-                                let bin = ((freq / nyquist_hz) * (spec.bins() - 1) as f32) as usize;
-                                let db = mags.get(bin).copied().unwrap_or(-120.0);
-                                let t = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
-                                let color = egui::Color32::from_rgb(
-                                    (t * 255.0) as u8,
-                                    (t * t * 220.0) as u8,
-                                    ((1.0 - t) * 180.0) as u8,
-                                );
-                                let cell_h = spec_rect.height() / rows as f32;
-                                let y = spec_rect.bottom() - (row as f32 + 1.0) * cell_h;
-                                painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(2.0, cell_h + 1.0)), 0.0, color);
-                            }
-                        }
-                        x += 2.0;
+                if let Some((tex_id, spec_frames, spec_sr)) =
+                    self.ensure_spectrogram_tex(ui.ctx(), track_id)
+                {
+                    let nyquist_hz = spec_sr as f32 / 2.0;
+                    let full_x0 = x_at_frame(offset_frames as f64);
+                    let full_x1 = x_at_frame((offset_frames + spec_frames) as f64);
+                    if full_x1 > spec_rect.left() && full_x0 < spec_rect.right() {
+                        let vis_x0 = full_x0.max(spec_rect.left());
+                        let vis_x1 = full_x1.min(spec_rect.right());
+                        let span = (full_x1 - full_x0).max(1.0);
+                        let u0 = ((vis_x0 - full_x0) / span).clamp(0.0, 1.0);
+                        let u1 = ((vis_x1 - full_x0) / span).clamp(0.0, 1.0);
+                        let dst = egui::Rect::from_min_max(
+                            egui::pos2(vis_x0, spec_rect.top()),
+                            egui::pos2(vis_x1, spec_rect.bottom()),
+                        );
+                        let uv = egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0));
+                        painter.image(tex_id, dst, uv, egui::Color32::WHITE);
                     }
                     if let Some((low, high)) = self.freq_selection {
                         let y_of = |freq: f32| spec_rect.bottom() - ((freq.ln() - 20.0f32.ln()) / (nyquist_hz.ln() - 20.0f32.ln())).clamp(0.0, 1.0) * spec_rect.height();
@@ -6093,8 +7798,8 @@ impl RuAudacityApp {
                 }
             }
             // Clip boundaries and names.
-            for (clip_index, clip) in track.clips.iter().enumerate() {
-                let x = x_at_frame((track.offset_frames + clip.start_frames) as f64);
+            for (clip_index, clip) in clips.iter().enumerate() {
+                let x = x_at_frame((offset_frames + clip.start_frames) as f64);
                 if x >= rect.left() && x <= rect.right() {
                     painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
                         egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 160)));
@@ -6108,19 +7813,41 @@ impl RuAudacityApp {
                 }
             }
             if let Some((sel_start, sel_end)) = self.selection_range() {
-                let x1 = x_at_frame(sel_start as f64).clamp(rect.left(), rect.right());
-                let x2 = x_at_frame(sel_end as f64).clamp(rect.left(), rect.right());
-                if x2 > x1 {
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(egui::pos2(x1, rect.top()), egui::pos2(x2, rect.bottom())),
-                        0.0,
-                        egui::Color32::from_rgba_unmultiplied(140, 175, 230, 55),
-                    );
+                if sel_end > sel_start {
+                    let x1 = x_at_frame(sel_start as f64).clamp(rect.left(), rect.right());
+                    let x2 = x_at_frame(sel_end as f64).clamp(rect.left(), rect.right());
+                    if x2 > x1 {
+                        // Vivid highlight on the active track, subtle guide
+                        // band on other tracks (like original Audacity).
+                        let fill = if selected {
+                            if dark {
+                                egui::Color32::from_rgba_unmultiplied(70, 145, 255, 110)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(60, 130, 235, 95)
+                            }
+                        } else if dark {
+                            egui::Color32::from_rgba_unmultiplied(90, 130, 200, 32)
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(100, 140, 210, 28)
+                        };
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(egui::pos2(x1, rect.top()), egui::pos2(x2, rect.bottom())),
+                            0.0,
+                            fill,
+                        );
+                        let edge_stroke = if selected {
+                            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(95, 180, 255))
+                        } else {
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(95, 180, 255, 90))
+                        };
+                        painter.line_segment([egui::pos2(x1, rect.top()), egui::pos2(x1, rect.bottom())], edge_stroke);
+                        painter.line_segment([egui::pos2(x2, rect.top()), egui::pos2(x2, rect.bottom())], edge_stroke);
+                    }
                 }
             }
             // Automation envelopes.
             if self.show_envelopes {
-                let points = if self.pan_envelope_mode { &track.pan_envelope } else { &track.gain_envelope };
+                let points = if self.pan_envelope_mode { &pan_envelope } else { &gain_envelope };
                 let y_of = |value: f32| {
                     if self.pan_envelope_mode {
                         rect.center().y - value.clamp(-1.0, 1.0) * rect.height() / 2.0
@@ -6135,21 +7862,19 @@ impl RuAudacityApp {
                     line.push(egui::pos2(rect.right(), y));
                 }
                 for (frame, value) in points {
-                    let x = x_at_frame((track.offset_frames + frame) as f64);
+                    let x = x_at_frame((offset_frames + frame) as f64);
                     line.push(egui::pos2(x, y_of(*value)));
                     painter.circle_filled(egui::pos2(x, y_of(*value)), 4.0, egui::Color32::from_rgb(200, 60, 40));
                 }
                 painter.add(egui::Shape::line(line, egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(200, 60, 40))));
             }
 
-            let peaks = if (track.spectrogram && !track.multi_view)
-                || track.kind != TrackKind::Wave
-            {
+            let peaks = if (spectrogram && !multi_view) || kind != TrackKind::Wave {
                 Rc::new(Vec::new())
             } else {
-                self.channel_peaks(&track)
+                self.ensure_peaks(track_id)
             };
-            let wave_rect = if track.multi_view {
+            let wave_rect = if multi_view {
                 egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.right(), rect.center().y))
             } else {
                 rect
@@ -6175,7 +7900,13 @@ impl RuAudacityApp {
                         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
                         egui::Stroke::new(
                             1.0_f32,
-                            if value == 0.0 {
+                            if dark {
+                                if value == 0.0 {
+                                    egui::Color32::from_rgb(76, 86, 110)
+                                } else {
+                                    egui::Color32::from_rgb(46, 52, 68)
+                                }
+                            } else if value == 0.0 {
                                 egui::Color32::from_rgb(185, 195, 212)
                             } else {
                                 egui::Color32::from_rgb(228, 232, 240)
@@ -6187,40 +7918,152 @@ impl RuAudacityApp {
                         egui::Align2::LEFT_CENTER,
                         text,
                         egui::FontId::proportional(8.5),
-                        egui::Color32::from_rgb(140, 150, 165),
+                        if dark {
+                            egui::Color32::from_rgb(148, 158, 180)
+                        } else {
+                            egui::Color32::from_rgb(140, 150, 165)
+                        },
                     );
                 }
-                // One vertical line per pixel column: solid saturated
-                // waveform on the pale clip background, white gaps at
-                // silence, as sampled from the reference.
-                let peak_color = egui::Color32::from_rgb(99, 98, 210);
-                let mut x = rect.left();
-                while x < rect.right() {
-                    let frame_start = frame_at_x(x) - track.offset_frames as f64;
-                    let frame_end = frame_at_x(x + 1.0) - track.offset_frames as f64;
-                    if let Some(col) = column_peak(
-                        channel_peaks,
-                        PEAK_BUCKET,
-                        frame_start,
-                        frame_end,
-                        track.frames(),
-                    ) {
-                        let y_top = center_y - col.max.clamp(-1.0, 1.0) * amp;
-                        let y_bottom = center_y - col.min.clamp(-1.0, 1.0) * amp;
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(x, y_top),
-                                egui::pos2(x + 1.0, y_bottom.max(y_top + 1.0)),
-                            ),
-                            0.0,
-                            peak_color,
-                        );
+                let peak_color = if dark {
+                    egui::Color32::from_rgb(122, 138, 255)
+                } else {
+                    egui::Color32::from_rgb(99, 98, 210)
+                };
+                let clip_color = egui::Color32::from_rgb(245, 95, 95);
+                let visual_gain = dsp::db_to_gain(gain_db);
+                let frames_per_px = 1.0 / px_per_frame.max(1e-9);
+                if frames_per_px < PEAK_BUCKET as f64 {
+                    // High-zoom precision rendering directly from samples
+                    // (no 256-sample staircase blocks).
+                    if let Some(raw) = self
+                        .project
+                        .track(track_id)
+                        .and_then(|t| t.channels.get(ch))
+                    {
+                        if frames_per_px <= 1.0 {
+                            let f0 = ((frame_at_x(rect.left()) - offset_frames as f64).floor()
+                                as isize
+                                - 1)
+                                .max(0) as usize;
+                            let f1 = ((frame_at_x(rect.right()) - offset_frames as f64).ceil()
+                                as usize
+                                + 2)
+                                .min(raw.len());
+                            if f1 > f0 {
+                                let pts: Vec<(egui::Pos2, bool)> = (f0..f1)
+                                    .map(|i| {
+                                        let x = x_at_frame((offset_frames + i) as f64);
+                                        let v = raw[i] * visual_gain;
+                                        let clipped = v.abs() > 1.0;
+                                        let y = center_y - v.clamp(-1.0, 1.0) * amp;
+                                        (egui::pos2(x, y), clipped)
+                                    })
+                                    .collect();
+                                let line_pts: Vec<egui::Pos2> =
+                                    pts.iter().map(|(p, _)| *p).collect();
+                                if line_pts.len() >= 2 {
+                                    painter.add(egui::Shape::line(
+                                        line_pts,
+                                        egui::Stroke::new(1.5_f32, peak_color),
+                                    ));
+                                }
+                                if px_per_frame >= 4.0 {
+                                    for (p, clipped) in pts {
+                                        painter.circle_filled(
+                                            p,
+                                            2.5,
+                                            if clipped { clip_color } else { peak_color },
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut x = rect.left();
+                            while x < rect.right() {
+                                let fs = frame_at_x(x) - offset_frames as f64;
+                                let fe = frame_at_x(x + 1.0) - offset_frames as f64;
+                                if fe > 0.0 && fs < raw.len() as f64 {
+                                    let i0 = fs.floor().max(0.0) as usize;
+                                    let i1 = (fe.ceil() as usize).max(i0 + 1).min(raw.len());
+                                    if i0 < i1 {
+                                        let mut min_v = raw[i0];
+                                        let mut max_v = raw[i0];
+                                        for &s in &raw[i0 + 1..i1] {
+                                            if s < min_v {
+                                                min_v = s;
+                                            }
+                                            if s > max_v {
+                                                max_v = s;
+                                            }
+                                        }
+                                        let s_min = min_v * visual_gain;
+                                        let s_max = max_v * visual_gain;
+                                        let clipped = s_max > 1.0 || s_min < -1.0;
+                                        let y_top = center_y - s_max.clamp(-1.0, 1.0) * amp;
+                                        let y_bottom = center_y - s_min.clamp(-1.0, 1.0) * amp;
+                                        painter.rect_filled(
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(x, y_top),
+                                                egui::pos2(x + 1.0, y_bottom.max(y_top + 1.0)),
+                                            ),
+                                            0.0,
+                                            if clipped { clip_color } else { peak_color },
+                                        );
+                                    }
+                                }
+                                x += 1.0;
+                            }
+                        }
                     }
-                    x += 1.0;
+                } else {
+                    let mut x = rect.left();
+                    while x < rect.right() {
+                        let frame_start = frame_at_x(x) - offset_frames as f64;
+                        let frame_end = frame_at_x(x + 1.0) - offset_frames as f64;
+                        if let Some(col) = column_peak(
+                            channel_peaks,
+                            PEAK_BUCKET,
+                            frame_start,
+                            frame_end,
+                            frames,
+                        ) {
+                            let s_min = col.min * visual_gain;
+                            let s_max = col.max * visual_gain;
+                            let clipped = s_max > 1.0 || s_min < -1.0;
+                            let y_top = center_y - s_max.clamp(-1.0, 1.0) * amp;
+                            let y_bottom = center_y - s_min.clamp(-1.0, 1.0) * amp;
+                            painter.rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(x, y_top),
+                                    egui::pos2(x + 1.0, y_bottom.max(y_top + 1.0)),
+                                ),
+                                0.0,
+                                if clipped { clip_color } else { peak_color },
+                            );
+                        }
+                        x += 1.0;
+                    }
                 }
             }
 
-            // Playhead.
+            // Subtle edit cursor anchor showing where Stop/Space returns.
+            if self.engine.is_playing() || self.engine.is_paused() {
+                let anchor_x = x_at_frame(self.play_start_frame as f64);
+                if anchor_x >= rect.left() && anchor_x <= rect.right() {
+                    painter.line_segment(
+                        [
+                            egui::pos2(anchor_x, rect.top()),
+                            egui::pos2(anchor_x, rect.bottom()),
+                        ],
+                        egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(40, 80, 160, 140),
+                        ),
+                    );
+                }
+            }
+            // Playhead (and live selection cursor arrow while dragging!).
             let playhead_x = x_at_frame(self.playhead_frame);
             if playhead_x >= rect.left() && playhead_x <= rect.right() {
                 painter.line_segment(
@@ -6228,16 +8071,88 @@ impl RuAudacityApp {
                         egui::pos2(playhead_x, rect.top()),
                         egui::pos2(playhead_x, rect.bottom()),
                     ],
-                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(30, 30, 30)),
+                    egui::Stroke::new(
+                        1.5_f32,
+                        if dark {
+                            egui::Color32::from_rgb(235, 240, 250)
+                        } else {
+                            egui::Color32::from_rgb(30, 30, 30)
+                        },
+                    ),
                 );
+            }
+            if let Some(drag_f) = self.drag_cursor_frame {
+                let dx = x_at_frame(drag_f as f64);
+                if dx >= rect.left() && dx <= rect.right() {
+                    let accent = egui::Color32::from_rgb(115, 200, 255);
+                    painter.line_segment(
+                        [egui::pos2(dx, rect.top()), egui::pos2(dx, rect.bottom())],
+                        egui::Stroke::new(2.0_f32, accent),
+                    );
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(dx - 6.0, rect.top() + 1.0),
+                            egui::pos2(dx + 6.0, rect.top() + 1.0),
+                            egui::pos2(dx, rect.top() + 10.0),
+                        ],
+                        accent,
+                        egui::Stroke::NONE,
+                    ));
+                    if let Some((s, e)) = self.selection_range() {
+                        let dur = (e.saturating_sub(s)) as f64 / self.project.sample_rate.max(1) as f64;
+                        let badge = format!("{dur:.2} s");
+                        let tx = (dx + 8.0).min(rect.right() - 56.0);
+                        let ty = rect.top() + 18.0;
+                        let brect = egui::Rect::from_min_size(egui::pos2(tx, ty), egui::vec2(52.0, 18.0));
+                        painter.rect_filled(brect, 3.0, egui::Color32::from_rgba_unmultiplied(18, 28, 46, 220));
+                        painter.rect_stroke(brect, 3.0, egui::Stroke::new(1.0_f32, accent));
+                        painter.text(
+                            brect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            badge,
+                            egui::FontId::monospace(10.0),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                }
             }
 
             let alt_down = ui.input(|i| i.modifiers.alt);
-            if response.clicked() {
+            let shift_down = ui.input(|i| i.modifiers.shift);
+            let title_bar_h = 18.0;
+            if !self.show_envelopes {
+                if let Some(hp) = response.hover_pos() {
+                    let in_title_bar = hp.y <= rect.top() + title_bar_h;
+                    let near_edge = self.selection_range().is_some_and(|(s, e)| {
+                        let x1 = x_at_frame(s as f64);
+                        let x2 = x_at_frame(e as f64);
+                        (hp.x - x1).abs() < 7.0 || (hp.x - x2).abs() < 7.0
+                    });
+                    ui.ctx().set_cursor_icon(if self.clip_move_track == Some(track_id) {
+                        egui::CursorIcon::Grabbing
+                    } else if near_edge {
+                        egui::CursorIcon::ResizeHorizontal
+                    } else if alt_down || in_title_bar {
+                        egui::CursorIcon::Grab
+                    } else {
+                        egui::CursorIcon::Text
+                    });
+                }
+            }
+            if response.double_clicked() && !self.show_envelopes {
+                self.selected_track = Some(track_id);
+                let s = offset_frames;
+                let e = offset_frames + frames;
+                self.selection = Some((s, e));
+                self.selection_anchor = Some(s);
+                self.playhead_frame = s as f64;
+                self.play_start_frame = s;
+                self.status = "Selected entire track".to_string();
+            } else if response.clicked() {
                 self.selected_track = Some(track_id);
                 if let Some(pos) = response.interact_pointer_pos() {
                     if self.show_envelopes {
-                        let frame = (frame_at_x(pos.x) - track.offset_frames as f64).max(0.0) as usize;
+                        let frame = (frame_at_x(pos.x) - offset_frames as f64).max(0.0) as usize;
                         let value = if self.pan_envelope_mode {
                             ((rect.center().y - pos.y) / (rect.height() / 2.0)).clamp(-1.0, 1.0)
                         } else {
@@ -6246,7 +8161,7 @@ impl RuAudacityApp {
                         self.snapshot_named("Envelope Point");
                         if let Some(t) = self.project.track_mut(track_id) {
                             let points = if self.pan_envelope_mode { &mut t.pan_envelope } else { &mut t.gain_envelope };
-                            if let Some(existing) = points.iter_mut().find(|(f, _)| f.abs_diff(frame) < track.sample_rate as usize / 20) {
+                            if let Some(existing) = points.iter_mut().find(|(f, _)| f.abs_diff(frame) < sample_rate as usize / 20) {
                                 *existing = (frame, value);
                             } else {
                                 points.push((frame, value));
@@ -6255,55 +8170,102 @@ impl RuAudacityApp {
                         }
                         self.dirty = true;
                         self.status = "Envelope point added. Right-click waveform clears envelope points near the click.".to_string();
+                    } else if shift_down {
+                        let f = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
+                        let (s, e) = match self.selection_range() {
+                            Some((cur_s, cur_e)) => {
+                                if f.abs_diff(cur_s) <= f.abs_diff(cur_e) {
+                                    (f.min(cur_e), f.max(cur_e))
+                                } else {
+                                    (f.min(cur_s), f.max(cur_s))
+                                }
+                            }
+                            None => {
+                                let anchor = self.playhead_frame.max(0.0) as usize;
+                                (anchor.min(f), anchor.max(f))
+                            }
+                        };
+                        self.selection = Some((s, e));
+                        self.selection_anchor = Some(s);
+                        self.playhead_frame = s as f64;
+                        self.play_start_frame = s;
                     } else {
-                        self.playhead_frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize) as f64;
+                        let f = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
+                        self.playhead_frame = f as f64;
+                        self.play_start_frame = f;
                         self.selection = None;
+                        self.selection_anchor = None;
                     }
                 }
             }
             if response.secondary_clicked() && self.show_envelopes {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let frame = (frame_at_x(pos.x) - track.offset_frames as f64).max(0.0) as usize;
+                    let frame = (frame_at_x(pos.x) - offset_frames as f64).max(0.0) as usize;
                     self.snapshot_named("Delete Envelope Point");
                     if let Some(t) = self.project.track_mut(track_id) {
                         let points = if self.pan_envelope_mode { &mut t.pan_envelope } else { &mut t.gain_envelope };
-                        points.retain(|(f, _)| f.abs_diff(frame) >= track.sample_rate as usize / 10);
+                        points.retain(|(f, _)| f.abs_diff(frame) >= sample_rate as usize / 10);
                     }
                     self.dirty = true;
                 }
             }
-            if response.drag_started() {
+            if response.drag_started() && !self.show_envelopes {
                 self.selected_track = Some(track_id);
                 if let Some(pos) = response.interact_pointer_pos() {
-                    let frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
-                    self.selection = Some((frame, frame));
-                    self.playhead_frame = frame as f64;
-                    if track.spectrogram {
-                        let nyquist_hz = track.sample_rate as f32 / 2.0;
-                        let frac = ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0);
-                        let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
-                        self.freq_selection = Some((freq, freq));
+                    let in_title_bar = pos.y <= rect.top() + title_bar_h;
+                    if alt_down || in_title_bar {
+                        self.snapshot_named("Move Clip");
+                        self.clip_move_track = Some(track_id);
+                    } else {
+                        let frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
+                        let resized = self.selection_range().and_then(|(s, e)| {
+                            let x1 = x_at_frame(s as f64);
+                            let x2 = x_at_frame(e as f64);
+                            if (pos.x - x1).abs() < 7.0 {
+                                Some(e)
+                            } else if (pos.x - x2).abs() < 7.0 {
+                                Some(s)
+                            } else {
+                                None
+                            }
+                        });
+                        let anchor = resized.unwrap_or(frame);
+                        self.selection_anchor = Some(anchor);
+                        self.selection = Some((anchor.min(frame), anchor.max(frame)));
+                        self.playhead_frame = anchor.min(frame) as f64;
+                        self.play_start_frame = anchor.min(frame);
+                        if spectrogram {
+                            let nyquist_hz = sample_rate as f32 / 2.0;
+                            let frac = ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0);
+                            let freq =
+                                (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
+                            self.freq_selection = Some((freq, freq));
+                        }
                     }
                 }
             }
             if response.dragged() {
                 if let Some(pos) = response.interact_pointer_pos() {
-                    if alt_down {
-                        // Move the whole track content (clip move).
+                    if self.clip_move_track == Some(track_id) || alt_down {
+                        // Move the whole track content (drag title bar or Alt+drag).
                         let delta = response.drag_delta().x as f64 / px_per_frame;
                         if let Some(t) = self.project.track_mut(track_id) {
                             let new_offset = (t.offset_frames as f64 + delta).max(0.0);
                             t.offset_frames = new_offset as usize;
                         }
                         self.dirty = true;
-                        self.status = "Moved clip (Alt+drag)".to_string();
-                    } else {
+                        self.status = "Moved clip".to_string();
+                    } else if !self.show_envelopes {
                         let frame = self.snap_frame(frame_at_x(pos.x).max(0.0) as usize);
-                        if let Some((start, _)) = self.selection {
-                            self.selection = Some((start.min(frame), start.max(frame)));
-                        }
-                        if track.spectrogram {
-                            let nyquist_hz = track.sample_rate as f32 / 2.0;
+                        let anchor = self.selection_anchor.unwrap_or(frame);
+                        let s = anchor.min(frame);
+                        let e = anchor.max(frame);
+                        self.selection = Some((s, e));
+                        self.playhead_frame = s as f64;
+                        self.play_start_frame = s;
+                        self.drag_cursor_frame = Some(frame);
+                        if spectrogram {
+                            let nyquist_hz = sample_rate as f32 / 2.0;
                             let frac = ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0);
                             let freq = (20.0f32.ln() + frac * (nyquist_hz.ln() - 20.0f32.ln())).exp();
                             if let Some((start_freq, _)) = self.freq_selection {
@@ -6313,6 +8275,123 @@ impl RuAudacityApp {
                         }
                     }
                 }
+            }
+            if response.drag_stopped() {
+                self.drag_cursor_frame = None;
+                self.clip_move_track = None;
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    fn recording_track_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        header_width: f32,
+        wave_width: f32,
+        scroll_frame: f64,
+        px_per_frame: f64,
+    ) {
+        let row_h = 96.0;
+        let proj_sr = self.project.sample_rate as f64;
+        let rec_sr = self.engine.recording_sample_rate().max(1) as f64;
+        let rec_ch = self.engine.recording_channels();
+        let start_frame = self.engine.recording_start_frame() as f64;
+        let elapsed = self.engine.recording_elapsed_sec();
+        let playhead_frame = self.playhead_frame;
+
+        ui.horizontal(|ui| {
+            let (hdr, _) =
+                ui.allocate_exact_size(egui::vec2(header_width, row_h), egui::Sense::hover());
+            let hp = ui.painter_at(hdr);
+            hp.rect_filled(hdr, 0.0, egui::Color32::from_rgb(245, 224, 224));
+            hp.rect_stroke(hdr, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(210, 75, 75)));
+            hp.circle_filled(
+                egui::pos2(hdr.left() + 18.0, hdr.top() + 20.0),
+                6.0,
+                egui::Color32::from_rgb(220, 35, 35),
+            );
+            hp.text(
+                egui::pos2(hdr.left() + 30.0, hdr.top() + 20.0),
+                egui::Align2::LEFT_CENTER,
+                "RECORDING",
+                egui::FontId::proportional(12.5),
+                egui::Color32::from_rgb(165, 25, 25),
+            );
+            let mins = (elapsed / 60.0) as u64;
+            let secs = elapsed % 60.0;
+            hp.text(
+                egui::pos2(hdr.left() + 12.0, hdr.top() + 46.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{mins:02}:{secs:04.1}"),
+                egui::FontId::monospace(14.0),
+                egui::Color32::from_rgb(45, 20, 20),
+            );
+            hp.text(
+                egui::pos2(hdr.left() + 12.0, hdr.top() + 70.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{rec_ch} ch · {} Hz", self.engine.recording_sample_rate()),
+                egui::FontId::proportional(10.5),
+                egui::Color32::from_rgb(100, 60, 60),
+            );
+
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(wave_width, row_h), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(66, 44, 48));
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::pos2(rect.right(), rect.center().y),
+                ],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 75, 80)),
+            );
+
+            let (peaks, bucket) = self.engine.recording_peaks();
+            let bucket_proj_frames = bucket as f64 * (proj_sr / rec_sr);
+            let mid_y = rect.center().y;
+            let half_h = rect.height() * 0.44;
+            let stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(245, 110, 110));
+            let cols = rect.width().ceil().max(1.0) as usize;
+            let mut col_min = vec![0.0f32; cols];
+            let mut col_max = vec![0.0f32; cols];
+            let mut col_hit = vec![false; cols];
+            for (i, &(min_v, max_v)) in peaks.iter().enumerate() {
+                let f = start_frame + i as f64 * bucket_proj_frames;
+                let xf = (f - scroll_frame) * px_per_frame;
+                if xf < 0.0 || xf >= cols as f64 {
+                    continue;
+                }
+                let c = xf as usize;
+                if !col_hit[c] {
+                    col_hit[c] = true;
+                    col_min[c] = min_v;
+                    col_max[c] = max_v;
+                } else {
+                    if min_v < col_min[c] {
+                        col_min[c] = min_v;
+                    }
+                    if max_v > col_max[c] {
+                        col_max[c] = max_v;
+                    }
+                }
+            }
+            for c in 0..cols {
+                if !col_hit[c] {
+                    continue;
+                }
+                let x = rect.left() + c as f32;
+                let y0 = mid_y - col_max[c].clamp(-1.0, 1.0) * half_h;
+                let y1 = mid_y - col_min[c].clamp(-1.0, 1.0) * half_h;
+                painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y1)], stroke);
+            }
+
+            let ph_x = rect.left() + ((playhead_frame - scroll_frame) * px_per_frame) as f32;
+            if ph_x >= rect.left() && ph_x <= rect.right() {
+                painter.line_segment(
+                    [egui::pos2(ph_x, rect.top()), egui::pos2(ph_x, rect.bottom())],
+                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 90, 90)),
+                );
             }
         });
         ui.add_space(4.0);
@@ -6674,10 +8753,124 @@ impl RuAudacityApp {
                         ui.vertical(|ui| {
                             match self.pref_category {
                                 0 => {
-                                    ui.label("Input device (empty = system default):");
-                                    ui.text_edit_singleline(&mut self.prefs.devices.input_device);
-                                    ui.label("Output device (empty = system default):");
-                                    ui.text_edit_singleline(&mut self.prefs.devices.output_device);
+                                    let default_in_label = format!(
+                                        "System default ({})",
+                                        self.engine.default_input_name
+                                    );
+                                    let selected_in = if self.prefs.devices.input_device.is_empty() {
+                                        default_in_label.as_str()
+                                    } else {
+                                        self.prefs.devices.input_device.as_str()
+                                    };
+                                    let mut changed = false;
+                                    ui.label("Input device:");
+                                    egui::ComboBox::from_id_salt("pref_input_device")
+                                        .selected_text(selected_in)
+                                        .width(340.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.prefs.devices.input_device,
+                                                    String::new(),
+                                                    &default_in_label,
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            for name in self.engine.input_devices.clone() {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.prefs.devices.input_device,
+                                                        name.clone(),
+                                                        name,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                    ui.add_space(6.0);
+                                    let default_out_label = format!(
+                                        "System default ({})",
+                                        self.engine.default_output_name
+                                    );
+                                    let selected_out = if self.prefs.devices.output_device.is_empty() {
+                                        default_out_label.as_str()
+                                    } else {
+                                        self.prefs.devices.output_device.as_str()
+                                    };
+                                    ui.label("Output device:");
+                                    egui::ComboBox::from_id_salt("pref_output_device")
+                                        .selected_text(selected_out)
+                                        .width(340.0)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.prefs.devices.output_device,
+                                                    String::new(),
+                                                    &default_out_label,
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                            for name in self.engine.output_devices.clone() {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.prefs.devices.output_device,
+                                                        name.clone(),
+                                                        name,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                    if changed {
+                                        self.engine.stop_monitoring();
+                                        self.engine.set_preferred_devices(
+                                            &self.prefs.devices.input_device,
+                                            &self.prefs.devices.output_device,
+                                        );
+                                        if self.engine.is_playing() || self.engine.is_paused() {
+                                            self.engine.stop();
+                                        }
+                                        self.status = format!(
+                                            "Audio devices set — Output: {}, Input: {}",
+                                            self.engine.output_name, self.engine.input_name
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label("Recording channels:");
+                                    let mut mode = self.engine.record_mode();
+                                    let prev_mode = mode;
+                                    egui::ComboBox::from_id_salt("pref_record_mode")
+                                        .selected_text(mode.label())
+                                        .width(340.0)
+                                        .show_ui(ui, |ui| {
+                                            for m in RecordMode::ALL {
+                                                ui.selectable_value(&mut mode, m, m.label());
+                                            }
+                                        });
+                                    if mode != prev_mode {
+                                        self.engine.set_record_mode(mode);
+                                        let dir = config_dir();
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        let _ = std::fs::write(dir.join("record_mode"), mode.as_key());
+                                        self.status = format!("Recording mode: {}", mode.label());
+                                    }
+                                    ui.add_space(6.0);
+                                    if ui.button("Refresh Devices").clicked() {
+                                        self.engine.refresh_devices();
+                                        self.status = format!(
+                                            "Found {} output and {} input audio device(s)",
+                                            self.engine.output_devices.len(),
+                                            self.engine.input_devices.len()
+                                        );
+                                    }
                                 }
                                 1 => {
                                     ui.add(egui::Slider::new(&mut self.prefs.playback.buffer_ms, 10..=1000).text("Buffer (ms)"));
@@ -6686,6 +8879,18 @@ impl RuAudacityApp {
                                 2 => {
                                     ui.checkbox(&mut self.prefs.recording.sound_activated, "Sound activated recording");
                                     ui.add(egui::Slider::new(&mut self.prefs.recording.threshold_db, -80.0..=0.0).text("Threshold (dB)"));
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut self.prefs.recording.latency_compensation_ms,
+                                            -500.0..=500.0,
+                                        )
+                                        .suffix(" ms")
+                                        .text("Overdub latency compensation"),
+                                    )
+                                    .on_hover_text(
+                                        "Negative values shift newly overdubbed tracks earlier to compensate for USB/Bluetooth audio latency.",
+                                    );
                                 }
                                 3 => {
                                     ui.add(egui::Slider::new(&mut self.prefs.quality.default_sample_rate, 8000..=192000).text("Default sample rate (Hz)"));
@@ -6712,7 +8917,7 @@ impl RuAudacityApp {
                                     ui.label("Export format follows the file extension: wav, mp3, flac, ogg, aiff.");
                                 }
                                 _ => {
-                                    ui.label("One shortcut per line: Action=Key (for example Play=F5, Export=Ctrl+Shift+E).");
+                                    ui.label(format!("One shortcut per line: Action=Key (for example Play=F5, Export={MOD_KEY}+Shift+E)."));
                                     if self.shortcut_edit.is_empty() && !self.prefs.shortcuts.is_empty() {
                                         self.shortcut_edit = self.prefs.shortcuts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
                                     }
@@ -6730,6 +8935,10 @@ impl RuAudacityApp {
                             }
                         }
                         self.mp3_bitrate = self.prefs.import_export.export_bitrate_kbps;
+                        self.engine.set_preferred_devices(
+                            &self.prefs.devices.input_device,
+                            &self.prefs.devices.output_device,
+                        );
                         match self.prefs.save() {
                             Ok(()) => self.status = format!("Preferences saved to {}", Preferences::config_path().display()),
                             Err(e) => self.status = e,
@@ -6763,8 +8972,38 @@ impl RuAudacityApp {
         let mut keep_open = true;
         let mut reopen: Option<Dialog> = None;
         match dialog {
+            Dialog::ConfirmOverwrite(path, mode) => {
+                let mut overwrite = false;
+                let mut cancel = false;
+                egui::Window::new("Confirm Overwrite")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "\"{}\" already exists. Do you want to replace it?",
+                            path.file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("file")
+                        ));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Overwrite").clicked() {
+                                overwrite = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                if overwrite {
+                    self.execute_file_action(mode, &path);
+                } else if !cancel {
+                    reopen = Some(Dialog::ConfirmOverwrite(path, mode));
+                }
+            }
             Dialog::About => {
-                egui::Window::new("About ruAudacity")
+                egui::Window::new("About OpenWave")
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
@@ -6773,17 +9012,14 @@ impl RuAudacityApp {
                                 ui.image((texture.id(), egui::vec2(96.0, 96.0)));
                             });
                         }
-                        ui.heading("ruAudacity");
+                        ui.heading("OpenWave");
                         ui.label(format!("Version {VERSION}"));
-                        ui.label("An independent Rust reimplementation of the Audacity workflow, by AunuCore.");
-                        ui.label("Multitrack recording and editing, effects, generate, analyze,");
-                        ui.label(
-                            "WAV, MP3, FLAC and OGG import, WAV export, native project files.",
-                        );
+                        ui.label("Fast, offline multitrack audio editor for macOS, Windows, and Linux.");
+                        ui.label("Live overdub recording, real-time mix preview, offline RNNoise AI");
+                        ui.label("denoising, effects preview, WAV/MP3/FLAC/OGG/AIFF import & export.");
                         ui.separator();
-                        ui.label("ruAudacity is not affiliated with Audacity or Muse Group.");
-                        ui.label("Audacity is a trademark of Muse Group. No Audacity code,");
-                        ui.label("icons, or artwork are used in this program.");
+                        ui.label("Based on ruAudacity by AunuCore (GPL-3.0-or-later).");
+                        ui.label("OpenWave is not affiliated with Audacity or Muse Group.");
                         ui.label("Licensed under GPL-3.0-or-later.");
                         if ui.button("Close").clicked() {
                             keep_open = false;
@@ -6793,22 +9029,80 @@ impl RuAudacityApp {
                     reopen = Some(Dialog::About);
                 }
             }
+            Dialog::ConfirmUnsaved(action) => {
+                let mut save = false;
+                let mut discard = false;
+                let mut cancel = false;
+                let label = match action {
+                    PendingAction::Close => "closing OpenWave",
+                    PendingAction::NewProject => "creating a new project",
+                    PendingAction::OpenProject => "opening another project",
+                    PendingAction::LoadDemo => "loading the demo project",
+                };
+                egui::Window::new("Unsaved Changes")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "Save changes to \"{}\" before {label}?",
+                            self.project.name
+                        ));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Save").clicked() {
+                                save = true;
+                            }
+                            if ui.button("Don't Save").clicked() {
+                                discard = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                if save {
+                    if let Some(path) = self.project_path.clone() {
+                        self.save_project_to(&path);
+                        if !self.dirty {
+                            self.perform_pending_action(ctx, action);
+                        }
+                    } else {
+                        self.open_file_dialog(FileMode::SaveProject);
+                        return;
+                    }
+                } else if discard {
+                    self.perform_pending_action(ctx, action);
+                } else if !cancel {
+                    reopen = Some(Dialog::ConfirmUnsaved(action));
+                }
+            }
             Dialog::Shortcuts => {
                 egui::Window::new("Keyboard Shortcuts")
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        let undo_redo = format!("{MOD_KEY}+Z / {MOD_KEY}+Y");
+                        let cut_copy_paste = format!("{MOD_KEY}+X / {MOD_KEY}+C / {MOD_KEY}+V");
+                        let silence = format!("{MOD_KEY}+L");
+                        let sel_all = format!("{MOD_KEY}+A");
+                        let save = format!("{MOD_KEY}+S");
+                        let open = format!("{MOD_KEY}+O");
+                        let export = format!("{MOD_KEY}+E");
+                        let add_label = format!("{MOD_KEY}+B");
                         for (key, action) in [
-                            ("Space", "Play or Pause"),
-                            ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                            ("Ctrl+X / Ctrl+C / Ctrl+V", "Cut / Copy / Paste"),
-                            ("Delete", "Delete selection"),
-                            ("Ctrl+A", "Select all"),
-                            ("Ctrl+S", "Save project"),
-                            ("Ctrl+O", "Open audio"),
-                            ("Ctrl+E", "Export audio"),
+                            ("Space", "Play or Stop (returns to marker)"),
+                            ("P", "Pause or Resume in place"),
+                            (undo_redo.as_str(), "Undo / Redo"),
+                            (cut_copy_paste.as_str(), "Cut / Copy / Paste"),
+                            ("Delete / Backspace", "Delete selection (ripple)"),
+                            (silence.as_str(), "Silence selection"),
+                            (sel_all.as_str(), "Select all"),
+                            (save.as_str(), "Save project"),
+                            (open.as_str(), "Open audio"),
+                            (export.as_str(), "Export audio"),
                             ("Home / End", "Skip to start / end"),
-                            ("Ctrl+B", "Add label at playhead"),
+                            (add_label.as_str(), "Add label at playhead"),
                         ] {
                             ui.horizontal(|ui| {
                                 ui.monospace(key);
@@ -6940,6 +9234,18 @@ impl RuAudacityApp {
                                 ui.add(egui::Slider::new(&mut effect.a, 0.05..=5.0).text("Rate (Hz)"));
                                 ui.add(egui::Slider::new(&mut effect.b, 0.0..=1.0).text("Depth"));
                             }
+                            "AI Noise Reduction (RNNoise)" => {
+                                ui.label("100% offline neural voice denoiser (RNNoise).");
+                                ui.label("Best for removing fan, AC, keyboard, and constant hiss from speech.");
+                                ui.add_space(4.0);
+                                let mut pct = (effect.a * 100.0).round();
+                                if ui
+                                    .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").text("Strength"))
+                                    .changed()
+                                {
+                                    effect.a = pct / 100.0;
+                                }
+                            }
                             "Noise Reduction" => {
                                 ui.label("Step 1: select noise only, then Get Noise Profile. Step 2: select audio and Apply.");
                                 if ui.button("Get Noise Profile").clicked() {
@@ -7030,14 +9336,19 @@ impl RuAudacityApp {
                                 }
                             }
                             "Repair" => {
-                                ui.label("Interpolates over the middle of the selection. Select a short damaged region first.");
+                                ui.label("Repairs a short damaged selection (click/dropout, max 0.5 s) by interpolating from the samples just outside it.");
+                                ui.label("For background noise or hiss across a track, use Quick Fix > Clean Voice (AI - RNNoise).");
                             }
                             "Studio Fade Out" => {
                                 ui.label("Exponential studio-style fade to silence over the selection.");
                             }
                             _ => {}
                         }
+                        let mut preview = false;
                         ui.horizontal(|ui| {
+                            if ui.button("Preview (5 s)").clicked() {
+                                preview = true;
+                            }
                             if ui.button("Apply").clicked() {
                                 apply = true;
                             }
@@ -7045,6 +9356,9 @@ impl RuAudacityApp {
                                 cancel = true;
                             }
                         });
+                        if preview {
+                            self.preview_effect_dialog(&effect);
+                        }
                     });
                 if get_profile {
                     if let Some(id) = self
@@ -7310,41 +9624,28 @@ impl RuAudacityApp {
                         });
                     });
                 if confirm && !file.filename.trim().is_empty() {
-                    let path = file.dir.join(file.filename.trim());
-                    match file.mode {
-                        FileMode::OpenAudio => self.import_audio(&path),
-                        FileMode::OpenProject => self.open_path(&path),
-                        FileMode::SaveProject => {
-                            let path = if path.extension().is_some() {
-                                path
-                            } else {
-                                path.with_extension("ruaudacity")
-                            };
-                            self.save_project_to(&path);
-                        }
-                        FileMode::ExportMix => self.export_mix_to(&path),
-                        FileMode::ExportTrack => self.export_track_to(&path),
-                        FileMode::ExportMultiple => self.export_multiple_to(&path),
-                        FileMode::SampleData => self.export_sample_data_to(&path),
-                        FileMode::SaveMidi => self.export_midi_to(&path),
-                        FileMode::MacroSave => {
-                            match Macro::from_text(&self.macro_text.clone())
-                                .and_then(|mac| mac.save_to_path(&path))
-                            {
-                                Ok(()) => self.status = format!("Saved macro {}", path.display()),
-                                Err(e) => self.status = e,
-                            }
-                        }
-                        FileMode::ImportRaw => self.import_raw(&path),
-                        FileMode::ExportSelection => self.export_selection_to(&path),
-                        FileMode::MacroLoad => match Macro::load_from_path(&path) {
-                            Ok(mac) => {
-                                self.macro_text = mac.to_text();
-                                self.dialog = Some(Dialog::Panel("Macros"));
-                                self.status = format!("Loaded macro {}", mac.name);
-                            }
-                            Err(e) => self.status = e,
-                        },
+                    let raw_path = file.dir.join(file.filename.trim());
+                    let path = if matches!(file.mode, FileMode::SaveProject)
+                        && raw_path.extension().is_none()
+                    {
+                        raw_path.with_extension("ruaudacity")
+                    } else {
+                        raw_path
+                    };
+                    let is_write = matches!(
+                        file.mode,
+                        FileMode::SaveProject
+                            | FileMode::ExportMix
+                            | FileMode::ExportTrack
+                            | FileMode::ExportSelection
+                            | FileMode::SampleData
+                            | FileMode::SaveMidi
+                            | FileMode::MacroSave
+                    );
+                    if is_write && path.exists() {
+                        reopen = Some(Dialog::ConfirmOverwrite(path, file.mode));
+                    } else {
+                        self.execute_file_action(file.mode, &path);
                     }
                 } else if !cancel {
                     reopen = Some(Dialog::File(file));

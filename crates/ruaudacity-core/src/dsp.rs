@@ -51,8 +51,9 @@ pub fn fade_in(samples: &mut [f32]) {
     if n == 0 {
         return;
     }
+    let denom = (n - 1).max(1) as f32;
     for (i, s) in samples.iter_mut().enumerate() {
-        *s *= i as f32 / n as f32;
+        *s *= i as f32 / denom;
     }
 }
 
@@ -61,8 +62,9 @@ pub fn fade_out(samples: &mut [f32]) {
     if n == 0 {
         return;
     }
+    let denom = (n - 1).max(1) as f32;
     for (i, s) in samples.iter_mut().enumerate() {
-        *s *= 1.0 - i as f32 / n as f32;
+        *s *= 1.0 - i as f32 / denom;
     }
 }
 

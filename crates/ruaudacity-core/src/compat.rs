@@ -1094,6 +1094,7 @@ fn scan_dir(dir: &Path, depth: usize, found: &mut Vec<PluginInfo>) {
             "clap" => found.push(plugin_info(&path, PluginFormat::Clap)),
             "vst3" => found.push(plugin_info(&path, PluginFormat::Vst3)),
             "lv2" if is_dir => found.push(plugin_info(&path, PluginFormat::Lv2)),
+            "vst" if is_dir => found.push(plugin_info(&path, PluginFormat::Vst2)),
             "so" | "dll" | "dylib" if !is_dir => {
                 let parent = path
                     .parent()

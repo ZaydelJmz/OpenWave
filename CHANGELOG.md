@@ -1,56 +1,34 @@
 # Changelog
 
-## Unreleased
+## OpenWave 1.0.0 — 2026-12-29
 
-- Editor rebuilt to the classic reference layout measured from a
-  teardown recording: no Home/Project tab row in the editor (Home
-  screen unchanged, reachable via File > Home Screen), drawn
-  pictogram toolbar icons, clean track panel with view switching in
-  the `...` menu including multi-view, solid #6362d2 waveform on
-  #ebf2fe clips, #313343 empty slate, L/R meters, dark inset clock
-  and selection fields, white menu rows with blue highlight, and
-  smaller 11-12 px UI type.
-- Realtime Effects is now a left sidebar with a power toggle, track
-  name, Add effect menu by format (Built-in, VST, VST3, CLAP, LV2,
-  LADSPA, Get more effects), and a Master Effects stack that applies
-  to all tracks in playback and mix export. Project format is now
-  version 3; version 2 project files still load.
+OpenWave is an enhanced, stability-focused fork based on `AunuCore/ruAudacity` v1.0.0 (`GPL-3.0-or-later`).
 
-## 1.0.0, 2026-12-23
+### Added
+- **Branding & Cross-Platform Release Pipeline**: Rebranded UI, macOS bundle (`OpenWave.app`, `org.openwave.editor`), Windows executable metadata (`openwave.exe`), and GitHub Actions workflow publishing **macOS Universal (`arm64` + `x86_64`) DMG/ZIP**, **Windows `x86_64` ZIP**, **Linux `x86_64` tar.gz**, source archive, and `SHA256SUMS.txt`.
+- **Live Overdub Recording**: Wired `Transport > Overdub` so recording additional tracks plays existing tracks simultaneously in real time.
+- **Overdub Latency Compensation**: Configurable `-500..=500 ms` compensation in `Preferences > Recording` (persisted across sessions).
+- **Live Input Monitor (`Mon`)**: Lock-free pre-recording input level meter button next to the toolbar meters.
+- **Real-Time Track Mix & Visual Waveform Preview**: Live per-track playback engine updating Gain (`-`/`+`), Pan (`L`/`R`), Mute, and Solo without restarting playback, with real-time waveform scaling and clipping highlight (`> ±1.0`).
+- **Offline AI Noise Reduction (RNNoise) & Quick Fix**: Integrated `nnnoiseless` (pure Rust, 100% offline, auto-resampling to/from 48 kHz) and 6 one-click cleanup presets with safe gated-LUFS normalization and maximum boost caps.
+- **Effect Preview (`Preview (5 s)`)**: Non-destructive preview inside effect dialogs before clicking `Apply`.
+- **Safety Dialogs & Drag-and-Drop**: Unsaved-changes confirmation (`Save` / `Don't Save` / `Cancel`) on window close, `Exit`, `New`, `Open Project`, and `Load Demo`; overwrite confirmation on save/export; drag-and-drop file import.
+- **Undo/Redo & Direct Clip Editing**: Undo snapshots for `Mute`, `Solo`, `Gain`, `Pan`, and clip moves; drag clips directly by their top title bar without `Alt`; `Cmd/Ctrl+J` Join Clips shortcut.
+- **Dark Mode Default**: Polished dark theme enabled by default.
+- **Classic Audacity Transport & Selection**: `Space` plays/stops returning to the click marker, `P` pauses/resumes in place, `Shift+Space` toggles loop play, live drag selection cursor and duration badge, `Backspace`/`Delete` ripple delete, `Cmd/Ctrl+L` silence.
 
-First release of ruAudacity, an independent Rust reimplementation of the
-Audacity workflow by AunuCore.
+### Fixed
+- **macOS Hang & CoreAudio Stability**: Disabled `accesskit` on macOS (`eframe` 0.29 / `accesskit_macos` 0.17 main-thread hang), replaced `truncated_label` infinite loop with binary search, implemented fast CoreAudio device enumeration with proper `CFStringRef` release and real device selection.
+- **First Recording Start**: First track in an empty project always starts recording at `00:00.000`.
+- **Multi-Track Editing & Trimming**: `Trim` preserves `offset_frames` instead of resetting tracks to `0`; `Delete`/`Trim` keep `clips` synchronized; non-overlapping selections report clear messages instead of failing silently or modifying the whole track.
+- **Free Selection & Sample-Level Zoom**: Disabled coarse beat-grid snapping by default and bypassed it automatically at high zoom (`>= 250 px/s`); raised max zoom to `44100 px/s` with direct sample rendering and millisecond ruler ticks.
+- **Effects Fixes**: Fixed dead `AI Noise Reduction (RNNoise)` dialog guard; prevented `Quick Fix` from boosting quiet noise floors by `+20..+42 dB`; tightened notch filter `Q` (`8` → `30`) to preserve voice; restricted `Repair` to short selections (`<= 0.5 s`); fixed `Fade In`/`Fade Out` exact endpoints (`0.0 ↔ 1.0`); stopped stale playback before applying destructive effects.
+- **Export Parity**: Applied per-track realtime effects, gain, pan, and automation envelopes in `Export Track` and `Export Multiple`.
+- **Disabled Update Checks**: Removed network update checks from GUI and CLI for an isolated offline fork.
+- **macOS Packaging**: Ad-hoc signing and verification in a clean temp directory to avoid FileProvider extended attribute errors, plus `.vst` bundle binary loading support.
 
-- Audacity style interface: menu order File, Edit, Select, View,
-  Transport, Tracks, Generate, Effect, Analyze, Tools, Help, transport
-  toolbar, level meters, time ruler, track control panels with mute, solo,
-  gain and pan, selection toolbar, and status bar, in a light theme.
-- Import WAV, MP3, FLAC, OGG Vorbis, AIFF, M4A, MIDI, and Audacity
-  .aup3/.aup4 projects. Export WAV, MP3, FLAC, OGG, AIFF, and MIDI,
-  mixdown, selected track, or multiple files, with metadata tags and
-  recent files.
-- Multitrack timeline with waveform peak cache, spectrogram view with
-  frequency selection, piano-roll note tracks, time track tempo map,
-  zoom, scroll, selection, snap guides, playhead, loop, labels.
-- Playback and recording through the default audio device.
-- Editing: cut, copy, paste, delete, trim, silence, split, duplicate,
-  mix and render, multi-clip editing, gain and pan envelopes, realtime
-  effect stacks, history panel, autosave and recovery, undo and redo.
-- Generate: Chirp, DTMF Tones, Noise, Pluck, Rhythm Track, Silence,
-  Tone, plus Nyquist generate plug-ins.
-- Effects: the full Audacity built-in inventory, including Noise
-  Reduction with Get Noise Profile, Graphic EQ, drawable Filter Curve
-  EQ, Repair, Studio and Adjustable Fade, Crossfade Clips and Tracks,
-  Delay, Legacy and Multiband Compressor, Lookahead Limiter, Spectral
-  Delete and Filter, and K-weighted LUFS Loudness Normalization.
-- Analyze: Beat Finder, Contrast, Find Clipping, Plot Spectrum graph,
-  Regular Interval Labels, Sample Data Export, Silence Finder, Sound
-  Finder.
-- Macros manager and script runner, Nyquist subset interpreter with
-  .ny plug-in loading, CLAP/VST3/LV2/LADSPA/VST2 plug-in discovery,
-  preferences with themes and shortcut customization, update check.
-- Native .ruaudacity project format, synthesized demo project, and CLI
-  commands info, convert, demo, script, nyquist, plugins,
-  update-check, and version.
-- Parity audit against Audacity 4.1.0 in development, commit
-  fe3b398a2bce240b02d5a8fc5d0090852f99d1a5, documented in docs/PARITY.md.
+---
+
+## Upstream ruAudacity 1.0.0
+
+Original independent Rust reimplementation by AunuCore (`GPL-3.0-or-later`).

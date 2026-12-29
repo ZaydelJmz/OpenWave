@@ -16,3 +16,4 @@ mp3lame-encoder = "0.2"
 flacenc = { version = "0.5", default-features = false }
 rusty_vorbis = "0.5"
 rusqlite = { version = "0.41", features = ["bundled"] }
+nnnoiseless = { version = "0.5", default-features = false }

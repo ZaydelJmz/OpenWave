@@ -151,26 +151,48 @@ fn write_cstr(ptr: *mut c_void, text: &str) {
 }
 
 fn load(path: &Path) -> Result<(libloading::Library, MainFn), String> {
-    // A .vst bundle on Linux/Windows is a directory containing the .so/.dll.
+    // A .vst bundle is a directory containing Contents/MacOS/<binary> on
+    // macOS, or a .so/.dll/.dylib on Linux/Windows.
     let binary = if path.is_dir() {
         let mut found = None;
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                let ext = p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if ["so", "dll", "dylib"].contains(&ext.as_str())
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
+        let macos_dir = path.join("Contents").join("MacOS");
+        if macos_dir.is_dir() {
+            let mut candidates = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&macos_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        candidates.push(p);
+                    }
+                }
+            }
+            candidates.sort();
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            found = candidates
+                .iter()
+                .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem))
+                .cloned()
+                .or_else(|| candidates.into_iter().next());
+        }
+        if found.is_none() {
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
                         .unwrap_or("")
-                        .contains("glx")
-                {
-                    found = Some(p);
-                    break;
+                        .to_ascii_lowercase();
+                    if ["so", "dll", "dylib"].contains(&ext.as_str())
+                        && !p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .contains("glx")
+                    {
+                        found = Some(p);
+                        break;
+                    }
                 }
             }
         }

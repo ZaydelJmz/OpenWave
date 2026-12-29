@@ -735,6 +735,10 @@ pub struct RecordingPrefs {
     pub sound_activated: bool,
     /// Sound-activation threshold in dBFS (negative).
     pub threshold_db: f32,
+    /// Overdub latency compensation in milliseconds (negative shifts the
+    /// recorded track earlier to align with playback).
+    #[serde(default)]
+    pub latency_compensation_ms: f32,
 }
 
 impl Default for RecordingPrefs {
@@ -742,6 +746,7 @@ impl Default for RecordingPrefs {
         Self {
             sound_activated: false,
             threshold_db: -50.0,
+            latency_compensation_ms: 0.0,
         }
     }
 }
@@ -846,13 +851,16 @@ pub struct Preferences {
 impl Preferences {
     pub fn new() -> Self {
         Self {
-            snap_enabled: true,
+            snap_enabled: false,
             autosave_minutes: 5,
             ..Self::default()
         }
     }
 
-    /// `~/.config/ruaudacity/preferences` (honoring `$XDG_CONFIG_HOME`).
+    /// Preferences file location:
+    /// - honors `$XDG_CONFIG_HOME` when set
+    /// - macOS: `~/Library/Application Support/ruaudacity/preferences`
+    /// - other Unix: `~/.config/ruaudacity/preferences`
     pub fn config_path() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
@@ -860,10 +868,21 @@ impl Preferences {
             }
         }
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".config")
-            .join("ruaudacity")
-            .join("preferences")
+        #[cfg(target_os = "macos")]
+        {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("ruaudacity")
+                .join("preferences")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            PathBuf::from(home)
+                .join(".config")
+                .join("ruaudacity")
+                .join("preferences")
+        }
     }
 
     pub fn to_key_value_string(&self) -> String {
@@ -883,6 +902,10 @@ impl Preferences {
             self.recording.sound_activated
         );
         out += &format!("recording.threshold_db={}\n", self.recording.threshold_db);
+        out += &format!(
+            "recording.latency_compensation_ms={}\n",
+            self.recording.latency_compensation_ms
+        );
         out += &format!(
             "quality.default_sample_rate={}\n",
             self.quality.default_sample_rate
@@ -979,6 +1002,11 @@ impl Preferences {
                 }
                 "recording.threshold_db" => {
                     prefs.recording.threshold_db = value.parse().map_err(|_| err("threshold_db"))?
+                }
+                "recording.latency_compensation_ms" => {
+                    prefs.recording.latency_compensation_ms = value
+                        .parse()
+                        .map_err(|_| err("latency_compensation_ms"))?
                 }
                 "quality.default_sample_rate" => {
                     prefs.quality.default_sample_rate =
@@ -2060,6 +2088,7 @@ mod tests {
         prefs.tracks.show_rms_in_waveform = false;
         prefs.import_export.auto_tempo_detection = false;
         prefs.skip_plugin_scan = true;
+        prefs.snap_enabled = true;
         prefs
             .shortcuts
             .insert("export".to_string(), "Ctrl+Shift+E".to_string());
@@ -2083,6 +2112,7 @@ mod tests {
         assert!(defaults.tracks.show_rms_in_waveform);
         assert!(defaults.import_export.auto_tempo_detection);
         assert!(!defaults.skip_plugin_scan);
+        assert!(!defaults.snap_enabled);
         // Unknown keys ignored, bad known values rejected.
         assert!(Preferences::from_key_value_str("future.key=1\n").is_ok());
         assert!(Preferences::from_key_value_str("playback.buffer_ms=abc\n").is_err());
